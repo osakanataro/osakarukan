@@ -12,11 +12,12 @@ use windows::Win32::Graphics::Gdi::{
     SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, MA_NOACTIVATE,
-    RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
-    UnregisterClassW, WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GetAncestor,
+    HWND_TOPMOST, IsWindow, MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, UnregisterClassW, WM_MOUSEACTIVATE, WM_PAINT,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -66,11 +67,12 @@ thread_local! {
     static CONTENT: RefCell<Content> = RefCell::default();
 }
 
-pub struct Window(Cell<HWND>);
+/// 候補のウィンドウと、その持ち主（入力先のウィンドウ）。
+pub struct Window(Cell<HWND>, Cell<HWND>);
 
 impl Window {
     pub fn new() -> Self {
-        Self(Cell::default())
+        Self(Cell::default(), Cell::default())
     }
 
     /// `place`（文字の位置）の下に出す。
@@ -102,8 +104,16 @@ impl Window {
                 y = (place.top - size.cy).max(area.top);
             }
         }
-        if self.0.get().is_invalid() {
-            self.0.set(create());
+        // スタートメニューなどは普通のウィンドウより手前にあるので、入力先を持ち主にする。
+        // 持ち主が閉じると、候補のウィンドウも消える
+        let owner = unsafe { GetAncestor(GetFocus(), GA_ROOT) };
+        let is_alive = unsafe { IsWindow(Some(self.0.get())) }.as_bool();
+        if !is_alive || owner != self.1.get() {
+            if is_alive {
+                let _ = unsafe { DestroyWindow(self.0.get()) };
+            }
+            self.0.set(create(owner));
+            self.1.set(owner);
         }
         unsafe {
             let _ = SetWindowPos(
@@ -149,7 +159,7 @@ impl Drop for Window {
     }
 }
 
-fn create() -> HWND {
+fn create(owner: HWND) -> HWND {
     let class = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
         style: CS_DROPSHADOW,
@@ -170,7 +180,7 @@ fn create() -> HWND {
             0,
             0,
             0,
-            None,
+            (!owner.is_invalid()).then_some(owner),
             None,
             Some(instance()),
             None,

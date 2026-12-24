@@ -9,7 +9,7 @@ use osakarukan_core::engine::Engine;
 use osakarukan_core::input::{Input, PAGE};
 use osakarukan_core::keymap::{Press, State};
 use osakarukan_core::{Converter, Source};
-use osakarukan_ipc::pipe::Listener;
+use osakarukan_ipc::pipe::{Listener, is_trusted};
 use osakarukan_ipc::{Answer, Item, Manage, Part, Reply, Request, Screen, read, write};
 
 use crate::manage::Store;
@@ -96,6 +96,8 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
     let (answer, answers) = channel();
     loop {
         let request = match read(&mut pipe)? {
+            // 権限を絞ったアプリには、学習の一覧などを渡さない
+            Request::Manage(_) if !is_trusted(&pipe) => bail!("許可していない依頼です"),
             Request::Manage(request) => {
                 events.send(Event::Manage(request, answer.clone()))?;
                 write(&mut pipe, &answers.recv()?)?;

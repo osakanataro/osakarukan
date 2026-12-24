@@ -8,6 +8,7 @@
 
 #![cfg(windows)]
 
+mod sandbox;
 mod stand_in;
 
 use std::ffi::c_void;
@@ -469,4 +470,91 @@ fn types_into_an_application_without_registration() {
     unsafe { app.service.Deactivate().unwrap() };
     unsafe { app.manager.Deactivate().unwrap() };
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// 権限を絞ったアプリ（AppContainer）の中で、このテスト自身を動かす。
+#[test]
+#[ignore = "本物のモデルが必要"]
+fn types_into_a_sandboxed_application() {
+    let name = format!("sandbox-{}", std::process::id());
+    let folder = std::env::temp_dir().join(format!("osakarukan-{name}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let build = variable("OSAKARUKAN_BUILD");
+    std::fs::copy(build.join("osakarukan.dll"), folder.join("osakarukan.dll")).unwrap();
+    let program = folder.join("typing.exe");
+    std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    // 別のテストと並んで動くので、環境変数はこのプロセスでは変えない
+    let mut child = std::process::Command::new(build.join("osakarukan-server.exe"))
+        .env(TEST_NAME, &name)
+        .arg("--model")
+        .arg(variable("OSAKARUKAN_MODEL"))
+        .arg("--dict")
+        .arg(variable("OSAKARUKAN_DICT"))
+        .arg("--data")
+        .arg(folder.join("data"))
+        .spawn()
+        .unwrap();
+    let server = Server(child.id());
+    std::thread::sleep(Duration::from_secs(3));
+
+    let arguments = "--ignored --exact --nocapture inside_a_sandbox";
+    let code = sandbox::run(&program, arguments, &[(TEST_NAME, &name)]);
+    let log = std::fs::read_to_string(folder.join("log.txt")).unwrap_or_default();
+    drop(server);
+    child.wait().unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("{log}");
+    assert_eq!(code, 0, "{log}");
+    assert!(log.ends_with("終わり\n"), "{log}");
+}
+
+/// 上のテストが、AppContainerの中で動かす部分。
+#[test]
+#[ignore = "types_into_a_sandboxed_applicationから動かす"]
+fn inside_a_sandbox() {
+    use std::io::Write;
+    // 普通の権限で動かしたときは、何も確かめない
+    if !sandbox::is_inside() {
+        return;
+    }
+    let folder = std::env::current_exe().unwrap();
+    let folder = folder.parent().unwrap().to_path_buf();
+    let mut log = std::fs::File::create(folder.join("log.txt")).unwrap();
+    let panics = log.try_clone().unwrap();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = writeln!(&panics, "{info}");
+    }));
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+    unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+
+    // 学習の一覧と設定は扱えない
+    for request in [
+        Manage::State,
+        Manage::Learned { query: "".into() },
+        Manage::ClearLearning,
+    ] {
+        let mut client = Client::connect().unwrap();
+        assert!(client.manage(request, Duration::from_secs(3)).is_err());
+    }
+    // 変換プロセスになりすませない
+    assert!(osakarukan_ipc::pipe::Listener::new().is_err());
+    writeln!(log, "設定は扱えない").unwrap();
+
+    let app = App::new(&folder.join("osakarukan.dll"));
+    assert!(app.key(ZENKAKU));
+    app.slowest.take();
+    app.type_keys("kyouhaiitenkidesu");
+    assert_eq!(app.text(), "きょうはいいてんきです");
+    writeln!(log, "打鍵の最長 {:?}", app.slowest.take()).unwrap();
+    assert!(app.key(SPACE));
+    writeln!(log, "変換 {:?}", app.slowest.take()).unwrap();
+    assert_eq!(app.text(), "今日はいい天気です");
+    assert!(app.key(ENTER));
+    app.type_keys("kanji");
+    assert!(app.key(SPACE) && app.key(SPACE));
+    assert!(candidate_window().is_some());
+    assert!(app.key(ENTER));
+    unsafe { app.service.Deactivate().unwrap() };
+    unsafe { app.manager.Deactivate().unwrap() };
+    writeln!(log, "終わり").unwrap();
 }

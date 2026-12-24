@@ -15,23 +15,27 @@ use windows::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
     TokenIsAppContainer, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::SystemServices::SECURITY_MANDATORY_MEDIUM_RID;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken,
+    OpenThreadToken, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -55,11 +59,18 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
 fn token_information(class: TOKEN_INFORMATION_CLASS, buffer: &mut [u8]) -> Result<()> {
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
-    let token = owned(token);
+    read_token(&owned(token), class, buffer)
+}
+
+fn read_token(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+    buffer: &mut [u8],
+) -> Result<()> {
     let mut length = 0;
     unsafe {
         GetTokenInformation(
-            raw(&token),
+            raw(token),
             class,
             Some(buffer.as_mut_ptr().cast()),
             buffer.len() as u32,
@@ -105,6 +116,48 @@ pub fn may_start_server() -> bool {
     )
 }
 
+/// つなぐ側に必要な権利。新しく待ち受ける権利は除く。
+fn access() -> u32 {
+    (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0 & !FILE_CREATE_PIPE_INSTANCE.0
+}
+
+/// 相手が普通の権限で動いているか。学習の一覧や設定は、そうでない相手には扱わせない。
+///
+/// 相手から1回以上受け取った後に呼ぶ。分からなければ`false`。
+pub fn is_trusted(pipe: &File) -> bool {
+    if unsafe { ImpersonateNamedPipeClient(HANDLE(pipe.as_raw_handle())) }.is_err() {
+        return false;
+    }
+    let mut token = HANDLE::default();
+    let opened = unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token) };
+    if unsafe { RevertToSelf() }.is_err() {
+        // 相手の権限のまま動き続けない
+        std::process::abort();
+    }
+    if opened.is_err() {
+        return false;
+    }
+    let token = owned(token);
+    let is_sandboxed = {
+        let mut value = [0; 4];
+        read_token(&token, TokenIsAppContainer, &mut value).map(|()| value != [0; 4])
+    };
+    matches!(is_sandboxed, Ok(false))
+        && integrity(&token).is_ok_and(|level| level >= SECURITY_MANDATORY_MEDIUM_RID as u32)
+}
+
+/// 整合性レベル。ブラウザーの描画プロセスなど、権限を絞ったプロセスは低い。
+fn integrity(token: &OwnedHandle) -> Result<u32> {
+    let mut buffer = [0_u64; 16];
+    let bytes = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast(), 128) };
+    read_token(token, TokenIntegrityLevel, bytes)?;
+    unsafe {
+        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        Ok(*GetSidSubAuthority(sid, last))
+    }
+}
+
 fn pipe_name(user: &str) -> Result<HSTRING> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
@@ -144,8 +197,14 @@ impl Listener {
 }
 
 fn create(name: &HSTRING, user: &str, first: bool) -> Result<OwnedHandle> {
-    // 所有者と、接続できる人を、この利用者だけにする
-    let rule = HSTRING::from(format!("O:{user}D:P(A;;GA;;;{user})"));
+    // 所有者と、接続できる人を、この利用者だけにする。
+    // 権限を絞ったアプリ（AC、低い整合性レベル）には読み書きだけを許し、
+    // 同じ名前で待ち受けて変換プロセスになりすますことは許さない
+    let rule = format!(
+        "O:{user}D:P(A;;GA;;;{user})(A;;{:#x};;;AC)S:(ML;;NW;;;LW)",
+        access()
+    );
+    let rule = HSTRING::from(rule);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -200,7 +259,7 @@ impl Client {
             let opened = unsafe {
                 CreateFileW(
                     &name,
-                    (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0,
+                    access(),
                     FILE_SHARE_NONE,
                     None,
                     OPEN_EXISTING,
@@ -350,6 +409,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let mut pipe = listener.accept().unwrap();
             let request: Request = read(&mut pipe).unwrap();
+            assert!(is_trusted(&pipe));
             let reply = Reply {
                 consumed: request == Request::Press("a".into()),
                 commit: "長い返事".repeat(20_000),
