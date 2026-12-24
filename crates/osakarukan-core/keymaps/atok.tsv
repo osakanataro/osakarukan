@@ -1,0 +1,28 @@
+# ATOK風。ATOKの標準のキー操作と、MicrosoftのATOKテンプレートによる。
+Off	TurnOn	Henkan
+Empty	TurnOff	Henkan
+Empty Typing	ToggleAlphanumeric	Eisu Muhenkan Hiragana
+Empty Typing	KatakanaMode	Shift+Hiragana
+Empty Typing	CycleAlphanumeric	Shift+Muhenkan
+Empty	CycleKana	Ctrl+Muhenkan
+Empty	ToggleAlphanumeric	F10
+Typing	Convert	Shift+Henkan
+Typing	Commit	Down Ctrl+n
+Typing	Clear	Ctrl+[
+Typing Converting	ToHalfAlphanumeric	Ctrl+@
+Typing	NextCandidate	Ctrl+Down
+Typing	PreviousCandidate	Ctrl+Up
+Typing	CommitPrediction	Shift+Enter Ctrl+Enter
+Predicting	NextCandidate	Down Ctrl+Down
+Predicting	PreviousCandidate	Ctrl+Up
+Converting	NextCandidate	Shift+Space
+Converting	NextPage	Henkan
+Converting	PreviousPage	Shift+Henkan
+Converting	CommitToClause	Down Ctrl+n
+Converting	Shorten	Left
+Converting	Lengthen	Right
+Converting	PreviousClause	Shift+Left
+Converting	NextClause	Shift+Right
+Converting	Cancel	Insert Ctrl+[
+Typing	Convert	Ctrl+Space
+Converting	NextCandidate	Ctrl+Space

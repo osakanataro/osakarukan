@@ -1,0 +1,167 @@
+//! 設定画面からの依頼。
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use anyhow::{Context, Result};
+use osakarukan_core::engine::Engine;
+use osakarukan_core::input::Input;
+use osakarukan_core::keymap::Style;
+use osakarukan_core::learning::{self, Clause, Learning};
+use osakarukan_core::protect::default_protector;
+use osakarukan_core::settings::Settings;
+use osakarukan_core::user_dictionary::{self, UserDictionary};
+use osakarukan_ipc::{Answer, Learned, Manage, Page, Preferences, Report, Status, Word};
+
+/// 一覧で一度に送る件数。残りは検索で絞り込む。
+const MAX_ITEMS: usize = 1000;
+
+/// 設定と、学習やユーザー辞書を置くフォルダー。
+pub struct Store {
+    folder: PathBuf,
+    settings: Settings,
+}
+
+impl Store {
+    /// 保存してある設定と、学習とユーザー辞書を、エンジンに読み込む。
+    ///
+    /// 学習やユーザー辞書を読めなくても、変換はできるようにする。ファイルには触れない。
+    pub fn open(folder: PathBuf, engine: &mut Engine) -> Self {
+        let settings = Settings::load(&folder.join("settings.txt"));
+        let store = Self { folder, settings };
+        engine.learning = Learning::open(
+            &store.learning(),
+            default_protector(),
+            learning::DEFAULT_LIMIT,
+        )
+        .ok();
+        engine.user = UserDictionary::open(&store.folder.join("user.tsv")).ok();
+        store.apply(engine);
+        store
+    }
+
+    pub fn style(&self) -> Style {
+        self.settings.style
+    }
+
+    fn learning(&self) -> PathBuf {
+        self.folder.join("learning.dat")
+    }
+
+    fn apply(&self, engine: &mut Engine) {
+        engine.set_prediction_enabled(self.settings.prediction);
+        if let Some(learning) = &mut engine.learning {
+            learning.set_enabled(self.settings.learning);
+        }
+    }
+
+    pub fn answer(
+        &mut self,
+        engine: &mut Engine,
+        inputs: &mut HashMap<u64, Input>,
+        request: Manage,
+    ) -> Answer {
+        // 画面に出すので、原因の説明は付けず、何ができなかったかだけを返す
+        self.run(engine, inputs, request)
+            .map_err(|error| error.to_string())
+    }
+
+    fn run(
+        &mut self,
+        engine: &mut Engine,
+        inputs: &mut HashMap<u64, Input>,
+        request: Manage,
+    ) -> Result<Report> {
+        const NO_LEARNING: &str = "学習データを読めません";
+        const NO_WORDS: &str = "ユーザー辞書を読めません";
+        Ok(match request {
+            Manage::State => Report::State(self.status(engine)),
+            Manage::Set(preferences) => {
+                let settings = Settings {
+                    style: Style::from_name(&preferences.style)
+                        .context("不明なキー割り当てです")?,
+                    learning: preferences.learning,
+                    prediction: preferences.prediction,
+                };
+                settings.save(&self.folder.join("settings.txt"))?;
+                for input in inputs.values_mut() {
+                    input.set_style(settings.style)?;
+                }
+                self.settings = settings;
+                self.apply(engine);
+                Report::State(self.status(engine))
+            }
+            Manage::Learned { query } => {
+                let learning = engine.learning.as_ref().context(NO_LEARNING)?;
+                Report::Learned(page(learning.list(&query)?.into_iter().map(|entry| {
+                    Learned {
+                        reading: entry.reading,
+                        surface: entry.surface,
+                        count: entry.count,
+                        last_used: entry.last_used,
+                        disabled: entry.disabled,
+                    }
+                })))
+            }
+            Manage::SetDisabled {
+                reading,
+                surface,
+                disabled,
+            } => {
+                let learning = engine.learning.as_mut().context(NO_LEARNING)?;
+                let changed = learning.set_disabled(&Clause::new(reading, surface), disabled)?;
+                learning.save().context("学習データを保存できません")?;
+                Report::Changed(changed)
+            }
+            Manage::ClearLearning => {
+                match &mut engine.learning {
+                    Some(learning) => learning.clear(),
+                    None => Learning::reset(
+                        &self.learning(),
+                        default_protector(),
+                        learning::DEFAULT_LIMIT,
+                    )
+                    .map(|learning| engine.learning = Some(learning)),
+                }
+                .context("学習データを削除できません")?;
+                self.apply(engine);
+                Report::Changed(true)
+            }
+            Manage::Words { query } => {
+                let words = engine.user.as_ref().context(NO_WORDS)?;
+                Report::Words(page(words.list(&query).into_iter().map(|word| Word {
+                    reading: word.reading.clone(),
+                    surface: word.surface.clone(),
+                    note: word.note.clone(),
+                })))
+            }
+            Manage::AddWord(word) => {
+                let word = user_dictionary::Word::new(&word.reading, &word.surface, &word.note)?;
+                Report::Changed(engine.user.as_mut().context(NO_WORDS)?.add(word)?)
+            }
+            Manage::RemoveWord { reading, surface } => {
+                let words = engine.user.as_mut().context(NO_WORDS)?;
+                Report::Changed(words.remove(&reading, &surface)?)
+            }
+        })
+    }
+
+    fn status(&self, engine: &Engine) -> Status {
+        Status {
+            preferences: Preferences {
+                style: self.settings.style.name().to_string(),
+                learning: self.settings.learning,
+                prediction: self.settings.prediction,
+            },
+            learning_works: engine.learning.is_some(),
+            words_work: engine.user.is_some(),
+        }
+    }
+}
+
+fn page<T>(items: impl ExactSizeIterator<Item = T>) -> Page<T> {
+    Page {
+        total: items.len(),
+        items: items.take(MAX_ITEMS).collect(),
+    }
+}

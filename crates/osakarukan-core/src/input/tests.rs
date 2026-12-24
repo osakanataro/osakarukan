@@ -1,0 +1,456 @@
+use std::time::Instant;
+
+use tempfile::TempDir;
+
+use super::*;
+use crate::Converter;
+use crate::align::tests::dictionary;
+use crate::learning::Learning;
+use crate::llm::Llm;
+use crate::protect::default_protector;
+
+/// 決まった変換を返すLLMの代わり。知らない読みはそのまま返す。
+struct Table;
+
+impl Llm for Table {
+    fn convert(
+        &self,
+        reading: &str,
+        _: &str,
+        count: usize,
+        _: Option<Instant>,
+    ) -> Result<Option<Vec<String>>> {
+        let found: &[&str] = match reading {
+            "かんじをかく" => &["漢字を書く"],
+            "かんじを" => &["漢字を", "感じを"],
+            "かんじ" => &["漢字", "感じ"],
+            "をかく" => &["を書く"],
+            "かく" => &["書く", "描く"],
+            other => &[other],
+        };
+        let found = found.iter().take(count).map(|s| s.to_string());
+        Ok(Some(found.collect()))
+    }
+
+    fn set_threads(&mut self, _: u32) {}
+}
+
+struct Keyboard {
+    input: Input,
+    engine: Engine,
+    _dir: TempDir,
+}
+
+impl Keyboard {
+    /// 日本語入力をオンにした状態で始める。
+    fn new(style: Style) -> Self {
+        let dir = TempDir::new().unwrap();
+        let words = [
+            ("かんじ", "感じ"),
+            ("かんじ", "漢字"),
+            ("かく", "書く"),
+            ("かいぎ", "会議"),
+            ("かいぎしつ", "会議室"),
+        ];
+        let mut engine = Engine::new(Converter {
+            model: Box::new(Table),
+            dict: Some(dictionary(&words)),
+            beam: 3,
+        });
+        let learning = Learning::open(&dir.path().join("l"), default_protector(), 100);
+        engine.learning = Some(learning.unwrap());
+        let mut input = Input::new(style).unwrap();
+        input.press(&mut engine, Press::new(Key::Zenkaku)).unwrap();
+        Self {
+            input,
+            engine,
+            _dir: dir,
+        }
+    }
+
+    /// 空白で区切ったキーを順に押す。`'`で始まるものは1文字ずつ打つ。確定した文字を返す。
+    fn press(&mut self, keys: &str) -> String {
+        let mut commit = String::new();
+        for key in keys.split(' ') {
+            let presses: Vec<Press> = match key.strip_prefix('\'') {
+                Some(text) => text.chars().map(|c| Press::new(Key::Char(c))).collect(),
+                None => vec![Press::parse(key).unwrap()],
+            };
+            for press in presses {
+                commit += &self.input.press(&mut self.engine, press).unwrap().commit;
+            }
+        }
+        commit
+    }
+
+    fn passes(&mut self, key: &str) -> bool {
+        !self
+            .input
+            .press(&mut self.engine, Press::parse(key).unwrap())
+            .unwrap()
+            .consumed
+    }
+
+    /// 未確定の文字。文節は`|`で区切り、選んでいる文節を`[]`で囲む。
+    fn shown(&self) -> String {
+        let show = |part: &Part| match part.focused {
+            true => format!("[{}]", part.text),
+            false => part.text.clone(),
+        };
+        let parts: Vec<_> = self.input.view().parts.iter().map(show).collect();
+        parts.join("|")
+    }
+
+    fn learned(&self) -> Vec<(String, String, bool)> {
+        let learning = self.engine.learning.as_ref().unwrap();
+        let entries = learning.list("").unwrap();
+        entries
+            .into_iter()
+            .map(|e| (e.reading, e.surface, e.disabled))
+            .collect()
+    }
+}
+
+#[test]
+fn off_passes_everything_and_zenkaku_switches() {
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("'a"), "");
+    assert_eq!(k.shown(), "あ");
+    assert_eq!(k.press("Zenkaku"), "あ");
+    assert_eq!(k.input.state(), State::Off);
+    assert!(k.passes("a"));
+    assert!(k.passes("Space"));
+}
+
+#[test]
+fn typing_shows_kana_and_unfinished_romaji() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kyok");
+    assert_eq!(k.shown(), "きょk");
+    k.press("Backspace Backspace");
+    assert_eq!(k.shown(), "き");
+    k.press("'nn");
+    assert_eq!(k.press("Enter"), "きん");
+    assert_eq!(k.input.state(), State::Empty);
+    // 最後のnは「ん」として確定する
+    assert_eq!(k.press("'hon Enter"), "ほん");
+}
+
+#[test]
+fn typing_one_by_one_gives_the_same_reading_as_the_whole() {
+    for romaji in [
+        "kyouhayoitenkidesu.",
+        "sakkiittenshi",
+        "konnnichiha,annnai",
+        "3.14no10%",
+        "xtsu-zz",
+    ] {
+        let mut k = Keyboard::new(Style::MsIme);
+        let typed = k.press(&format!("'{romaji} Enter"));
+        assert_eq!(typed, RomajiConverter::new().convert_flush(romaji));
+    }
+}
+
+#[test]
+fn text_can_be_edited_in_the_middle() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'aiu Left Left 'ka");
+    assert_eq!(k.shown(), "あかいう");
+    assert_eq!(k.input.view().cursor, 2);
+    k.press("Delete Home Delete");
+    assert_eq!(k.shown(), "かう");
+    k.press("End Backspace Backspace");
+    assert_eq!(k.input.state(), State::Empty);
+}
+
+#[test]
+fn ms_ime_moves_clauses_with_arrows_and_resizes_with_shift() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanjiwokaku Space");
+    assert_eq!(k.shown(), "[漢字を]|書く");
+    k.press("Right");
+    assert_eq!(k.shown(), "漢字を|[書く]");
+    k.press("Left Shift+Left");
+    assert_eq!(k.shown(), "[漢字]|を|書く");
+    k.press("Shift+Right");
+    assert_eq!(k.shown(), "[漢字を]|書く");
+    assert_eq!(k.press("Enter"), "漢字を書く");
+}
+
+#[test]
+fn atok_resizes_with_arrows_and_commits_a_clause_with_down() {
+    let mut k = Keyboard::new(Style::Atok);
+    k.press("'kanjiwokaku Space Left");
+    assert_eq!(k.shown(), "[漢字]|を|書く");
+    k.press("Right Shift+Right");
+    assert_eq!(k.shown(), "漢字を|[書く]");
+    k.press("Shift+Left");
+    assert_eq!(k.press("Down"), "漢字を");
+    assert_eq!(k.shown(), "[書く]");
+    // 残りの読みに戻せる
+    k.press("Escape");
+    assert_eq!(k.shown(), "かく");
+}
+
+#[test]
+fn google_commits_only_the_first_clause() {
+    let mut k = Keyboard::new(Style::Google);
+    assert_eq!(k.press("'kanjiwokaku Space Right Ctrl+Down"), "漢字を");
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("'kanjiwokaku Space Right Ctrl+Down"), "漢字を書く");
+}
+
+#[test]
+fn space_and_numbers_choose_candidates() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanjiwokaku Space");
+    assert_eq!(k.input.view().selected, None);
+    k.press("Space");
+    assert_eq!(k.shown(), "[感じを]|書く");
+    assert_eq!(k.input.view().selected, Some(1));
+    k.press("Shift+Space");
+    assert_eq!(k.shown(), "[漢字を]|書く");
+    // 数字で選ぶと次の文節に移る
+    k.press("'2");
+    assert_eq!(k.shown(), "感じを|[書く]");
+    // 候補が出ていなければ、数字は次の入力になる
+    assert_eq!(k.press("'2"), "感じを書く");
+    assert_eq!(k.input.state(), State::Typing);
+}
+
+#[test]
+fn typing_after_conversion_commits_it() {
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("'kanji Space 'a"), "漢字");
+    assert_eq!(k.shown(), "あ");
+}
+
+#[test]
+fn function_keys_change_the_form() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kyou F7");
+    assert_eq!(k.shown(), "[キョウ]");
+    k.press("F8");
+    assert_eq!(k.shown(), "[ｷｮｳ]");
+    k.press("F10");
+    assert_eq!(k.shown(), "[kyou]");
+    k.press("F10");
+    assert_eq!(k.shown(), "[KYOU]");
+    k.press("F9");
+    assert_eq!(k.shown(), "[ｋｙｏｕ]");
+    k.press("F6");
+    assert_eq!(k.shown(), "[きょう]");
+    k.press("Escape Escape 'kanjiwokaku Space Right F10");
+    assert_eq!(k.shown(), "漢字を|[kaku]");
+}
+
+#[test]
+fn muhenkan_cycles_kana_forms_in_ms_ime() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'aga Muhenkan");
+    assert_eq!(k.shown(), "[アガ]");
+    k.press("Muhenkan");
+    assert_eq!(k.shown(), "[ｱｶﾞ]");
+    k.press("Muhenkan");
+    assert_eq!(k.shown(), "[あが]");
+}
+
+#[test]
+fn modes_change_what_is_typed() {
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("Shift+Hiragana 'ka Enter"), "カ");
+    assert_eq!(k.press("Muhenkan 'ka Enter"), "ｶ");
+    assert_eq!(k.press("Hiragana Space"), "　");
+    assert_eq!(k.press("Shift+Space"), " ");
+    k.press("Shift+Muhenkan");
+    assert_eq!(k.input.mode(), Mode::HalfAlphanumeric);
+    assert!(k.passes("a"));
+    assert!(k.passes("Space"));
+    assert_eq!(k.press("Shift+Muhenkan 'ab Enter"), "ａｂ");
+}
+
+#[test]
+fn uppercase_starts_an_english_word() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'aRust");
+    assert_eq!(k.shown(), "あRust");
+    assert_eq!(k.press("Enter 'ka Enter"), "あRustか");
+}
+
+#[test]
+fn predictions_are_shown_and_chosen() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kaig");
+    let view = k.input.view();
+    assert_eq!(view.candidates[0].surface, "会議");
+    assert_eq!(view.selected, None);
+    k.press("Tab");
+    assert_eq!(k.shown(), "会議");
+    // やめると、打ちかけのローマ字まで戻る
+    k.press("Escape");
+    assert_eq!(k.shown(), "かいg");
+    assert_eq!(k.press("Down Down Enter"), "会議室");
+    assert_eq!(k.learned(), [("かいぎしつ".into(), "会議室".into(), false)]);
+}
+
+#[test]
+fn prediction_can_be_committed_at_once_and_turned_off() {
+    let mut k = Keyboard::new(Style::Google);
+    assert_eq!(k.press("'kaig Shift+Enter"), "会議");
+    k.engine.set_prediction_enabled(false);
+    k.press("'kaig");
+    assert!(k.input.view().candidates.is_empty());
+    assert_eq!(k.press("Tab Shift+Enter"), "");
+    assert_eq!(k.shown(), "かいg");
+}
+
+#[test]
+fn other_keys_during_prediction_act_on_the_reading() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kaigi Tab F7");
+    assert_eq!(k.shown(), "[カイギ]");
+}
+
+#[test]
+fn ctrl_delete_disables_a_learned_candidate() {
+    for style in Style::ALL {
+        let mut k = Keyboard::new(style);
+        k.press("'kanjiwokaku Space Space Enter 'kanjiwokaku Space");
+        assert_eq!(k.shown(), "[感じを]|書く");
+        k.press("Ctrl+Delete");
+        assert_eq!(k.shown(), "[漢字を]|書く");
+        assert_eq!(k.learned(), [("かんじ".into(), "感じ".into(), true)]);
+        // 学習による候補でなければ何もしない
+        k.press("Ctrl+Delete");
+        assert_eq!(k.learned().len(), 1);
+    }
+}
+
+#[test]
+fn ctrl_delete_works_when_the_llm_agrees_with_the_learned_word() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 一度替えてから元の「漢字」を選び、覚えさせる
+    k.press("'kanji Space Space Shift+Space Enter 'kanjiwokaku Space Ctrl+Delete");
+    assert_eq!(k.shown(), "[漢字を]|書く");
+    assert_eq!(k.learned(), [("かんじ".into(), "漢字".into(), true)]);
+}
+
+#[test]
+fn ctrl_delete_disables_a_learned_prediction() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kaigis Tab Enter 'kai Tab");
+    assert_eq!(k.shown(), "会議室");
+    k.press("Ctrl+Delete");
+    assert_eq!(k.input.state(), State::Typing);
+    assert!(k.learned()[0].2);
+}
+
+#[test]
+fn last_commit_can_be_disabled_only_right_after_it() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanji Space Space Enter");
+    assert!(!k.learned()[0].2);
+    k.press("Ctrl+Shift+Backspace");
+    assert!(k.learned()[0].2);
+    assert!(k.passes("Ctrl+Shift+Backspace"));
+
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanji Space Space Enter Left");
+    assert!(k.passes("Ctrl+Shift+Backspace"));
+    // 学習しなかった確定の後では、前の記録に効かない
+    k.press("'a Enter");
+    assert!(k.passes("Ctrl+Shift+Backspace"));
+    assert!(!k.learned()[0].2);
+}
+
+#[test]
+fn private_input_is_not_learned() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("Ctrl+Shift+F10");
+    assert!(k.input.is_private());
+    assert_eq!(k.press("'kanji Space Space Enter"), "感じ");
+    assert!(k.learned().is_empty());
+}
+
+#[test]
+fn unknown_keys_are_kept_from_the_application_only_while_typing() {
+    let mut k = Keyboard::new(Style::MsIme);
+    assert!(k.passes("Ctrl+s"));
+    k.press("'a");
+    assert!(!k.passes("Ctrl+w"));
+    assert!(!k.passes("F12"));
+    k.press("Space");
+    assert!(!k.passes("Ctrl+w"));
+}
+
+#[test]
+fn style_can_be_changed_while_typing() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanjiwokaku Space");
+    k.input.set_style(Style::Atok).unwrap();
+    k.press("Left");
+    assert_eq!(k.shown(), "[漢字]|を|書く");
+}
+
+#[test]
+fn converted_form_keys_are_learned_as_kana_but_not_as_letters() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'aiu F10 Enter");
+    assert!(k.learned().is_empty());
+    k.press("'aiu F7 Enter");
+    assert_eq!(k.learned(), [("あいう".into(), "アイウ".into(), false)]);
+}
+
+/// どの順でキーを押しても落ちず、状態と表示が食い違わない。
+#[test]
+fn random_keys_never_break_the_state() {
+    let keys = "a i k n y K 1 2 - . Space Enter Escape Backspace Delete Insert Tab Left Right Up Down \
+        Home End PageUp PageDown F6 F7 F8 F9 F10 Henkan Muhenkan Zenkaku Eisu Hiragana ImeOn ImeOff \
+        Shift+Left Shift+Right Shift+Space Shift+Tab Shift+Enter Shift+Henkan Shift+Muhenkan \
+        Shift+Hiragana Ctrl+Left Ctrl+Right Ctrl+Up Ctrl+Down Ctrl+Delete Ctrl+n Ctrl+Muhenkan \
+        Ctrl+Shift+Backspace";
+    let keys: Vec<_> = keys
+        .split_whitespace()
+        .map(|k| Press::parse(k).unwrap())
+        .collect();
+    for style in Style::ALL {
+        let mut k = Keyboard::new(style);
+        let mut seed = 20_261_225_u64;
+        for _ in 0..20_000 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            // 文字を多めにし、オフのままにならないようにする
+            let at = (seed >> 33) as usize % (keys.len() + 40);
+            let press = keys.get(at).copied().unwrap_or(keys[at % 5]);
+            if k.input.state() == State::Off {
+                k.press("Zenkaku");
+            }
+            let expected = k.input.consumes(press);
+            let response = k.input.press(&mut k.engine, press).unwrap();
+            assert_eq!(response.consumed, expected, "{style:?} {press:?}");
+            let view = k.input.view();
+            let text: String = view.parts.iter().map(|p| p.text.as_str()).collect();
+            let is_idle = matches!(k.input.state(), State::Off | State::Empty);
+            assert_eq!(text.is_empty(), is_idle, "{style:?} {press:?}");
+            assert!(view.cursor <= text.chars().count());
+            assert!(view.selected.is_none_or(|s| s < view.candidates.len()));
+            // 長い入力がたまり続けないようにする
+            if text.chars().count() > 12 {
+                k.press("Enter");
+            }
+        }
+    }
+}
+
+#[test]
+fn discard_throws_away_the_text_but_stays_on() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanji Space");
+    k.input.discard();
+    assert_eq!(k.shown(), "");
+    assert_eq!(k.press("'a Enter"), "あ");
+    k.press("Zenkaku");
+    k.input.discard();
+    assert_eq!(k.input.state(), State::Off);
+}

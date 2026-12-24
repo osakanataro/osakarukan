@@ -1,0 +1,634 @@
+//! 学習：確定した読みと表記を覚え、次から候補の上に出す。
+//!
+//! - データベースはメモリー上に置き、保存するときに全体を暗号化して1つのファイルに書く。
+//!   平文のファイルやWALは作らない。
+//! - 1件ごとの操作は無効化だけで、データは消さない。消すのは全削除と、上限を超えた
+//!   ときの整理だけ。
+//! - 読みと表記は、ログにもエラーにも含めない。
+
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, params};
+
+use crate::file;
+use crate::protect::Protector;
+
+/// 覚えておく件数の上限。無効にした記録は数えない。
+pub const DEFAULT_LIMIT: usize = 10_000;
+
+/// これより長い表記は文章とみなし、記録しない。
+const MAX_SURFACE_CHARS: usize = 30;
+
+/// 使わない語の優先度が半分になるまでの秒数（30日）。
+const HALF_LIFE: f64 = 30.0 * 24.0 * 60.0 * 60.0;
+
+/// ファイルの先頭に付ける印。末尾の数字は形式の版。
+const MAGIC: &[u8] = b"OSKRLRN1";
+
+/// 確定した文節。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clause {
+    pub reading: String,
+    pub surface: String,
+}
+
+impl Clause {
+    pub fn new(reading: impl Into<String>, surface: impl Into<String>) -> Self {
+        Self {
+            reading: reading.into(),
+            surface: surface.into(),
+        }
+    }
+}
+
+/// 設定画面の一覧に出す1件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub reading: String,
+    pub surface: String,
+    pub count: u32,
+    pub last_used: i64,
+    pub disabled: bool,
+}
+
+pub struct Learning {
+    db: Connection,
+    path: PathBuf,
+    protector: Box<dyn Protector>,
+    limit: usize,
+    enabled: bool,
+    dirty: bool,
+    last_commit: Vec<Clause>,
+}
+
+impl Learning {
+    /// 学習データを開く。ファイルがなければ空で始める。
+    ///
+    /// 読めないファイルはエラーにし、勝手に消したり上書きしたりしない。
+    pub fn open(path: &Path, protector: Box<dyn Protector>, limit: usize) -> Result<Self> {
+        let db = match fs::read(path) {
+            Ok(file) => {
+                let body = file
+                    .strip_prefix(MAGIC)
+                    .context("学習データの形式が違います")?;
+                let plain = protector
+                    .unprotect(body)
+                    .context("学習データを復号できません")?;
+                load(&plain).context("学習データが壊れています")?
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => empty()?,
+            Err(error) => return Err(error).context("学習データを読めません"),
+        };
+        Ok(Self {
+            db,
+            path: path.to_path_buf(),
+            protector,
+            limit,
+            enabled: true,
+            dirty: false,
+            last_commit: Vec::new(),
+        })
+    }
+
+    /// 読めなくなったファイルを消し、空で始める。利用者が全削除を選んだときだけ使う。
+    pub fn reset(path: &Path, protector: Box<dyn Protector>, limit: usize) -> Result<Self> {
+        erase(&file::temporary_path(path))?;
+        erase(path)?;
+        Self::open(path, protector, limit)
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// オフの間は記録も利用もしない。既存のデータは残す。
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.last_commit.clear();
+        }
+    }
+
+    /// 1回の確定を文節ごとに記録する。
+    ///
+    /// `private`はパスワード欄やシークレット入力のとき。何も記録しない。
+    pub fn record(&mut self, clauses: &[Clause], private: bool) -> Result<()> {
+        self.record_at(clauses, private, now())
+    }
+
+    fn record_at(&mut self, clauses: &[Clause], private: bool, now: i64) -> Result<()> {
+        // 記録しない確定の後に「直前の確定」を無効化しても、その前の語に効かないようにする
+        self.last_commit.clear();
+        if !self.enabled || private {
+            return Ok(());
+        }
+        let usable: Vec<Clause> = clauses.iter().filter(|c| is_usable(c)).cloned().collect();
+        if usable.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.db.transaction()?;
+        for clause in &usable {
+            // disabledには触れないので、無効の語は確定し直しても無効のまま
+            transaction.execute(
+                "INSERT INTO learning (reading, surface, last_used) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (reading, surface)
+                 DO UPDATE SET count = count + 1, last_used = excluded.last_used",
+                params![clause.reading, clause.surface, now],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM learning WHERE rowid IN (
+                 SELECT rowid FROM learning WHERE disabled = 0
+                 ORDER BY last_used DESC, count DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+            [i64::try_from(self.limit)?],
+        )?;
+        transaction.commit()?;
+        self.last_commit = usable;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// 読みが一致する表記を、よく使う順、最近使った順に返す。
+    pub fn lookup(&self, reading: &str) -> Result<Vec<String>> {
+        self.lookup_at(reading, now())
+    }
+
+    fn lookup_at(&self, reading: &str, now: i64) -> Result<Vec<String>> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.db.prepare_cached(
+            "SELECT surface, count, last_used FROM learning
+             WHERE reading = ?1 AND disabled = 0",
+        )?;
+        let rows = statement.query_map([reading], |row| {
+            let score = score(row.get(1)?, row.get(2)?, now);
+            Ok((row.get::<_, String>(0)?, score))
+        })?;
+        let mut found = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        found.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(found.into_iter().map(|(surface, _)| surface).collect())
+    }
+
+    /// 読みが`prefixes`のどれかで始まる記録を、よく使う順、最近使った順に返す。
+    pub fn predict(&self, prefixes: &[String], limit: usize) -> Result<Vec<Clause>> {
+        self.predict_at(prefixes, limit, now())
+    }
+
+    fn predict_at(&self, prefixes: &[String], limit: usize, now: i64) -> Result<Vec<Clause>> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.db.prepare_cached(
+            "SELECT reading, surface, count, last_used FROM learning
+             WHERE reading >= ?1 AND reading < ?2 AND disabled = 0",
+        )?;
+        // 「か」と「かい」のように範囲が重なるときは、短いほうだけを調べる
+        let ranges = prefixes.iter().filter(|prefix| {
+            !prefix.is_empty()
+                && !prefixes.iter().any(|other| {
+                    !other.is_empty() && other != *prefix && prefix.starts_with(other.as_str())
+                })
+        });
+        let mut found = Vec::new();
+        for prefix in ranges {
+            let end = format!("{prefix}{}", char::MAX);
+            let rows = statement.query_map([prefix, &end], |row| {
+                let score = score(row.get(2)?, row.get(3)?, now);
+                Ok((
+                    Clause::new(row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                    score,
+                ))
+            })?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+        found.sort_by(|a: &(Clause, f64), b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| a.0.reading.cmp(&b.0.reading))
+                .then_with(|| a.0.surface.cmp(&b.0.surface))
+        });
+        found.truncate(limit);
+        Ok(found.into_iter().map(|(clause, _)| clause).collect())
+    }
+
+    /// 一覧。`query`が読みか表記に含まれるものを、新しい順に返す。無効の記録も含む。
+    pub fn list(&self, query: &str) -> Result<Vec<Entry>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT reading, surface, count, last_used, disabled FROM learning
+             WHERE ?1 = '' OR instr(reading, ?1) > 0 OR instr(surface, ?1) > 0
+             ORDER BY last_used DESC, reading, surface",
+        )?;
+        let rows = statement.query_map([query], |row| {
+            Ok(Entry {
+                reading: row.get(0)?,
+                surface: row.get(1)?,
+                count: row.get(2)?,
+                last_used: row.get(3)?,
+                disabled: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 1件を無効にする、または無効を解除する。対象があれば`true`。
+    pub fn set_disabled(&mut self, clause: &Clause, disabled: bool) -> Result<bool> {
+        let changed = self.db.execute(
+            "UPDATE learning SET disabled = ?3 WHERE reading = ?1 AND surface = ?2",
+            params![clause.reading, clause.surface, disabled],
+        )?;
+        self.dirty |= changed > 0;
+        Ok(changed > 0)
+    }
+
+    /// 直前の確定で記録した語があるか。
+    pub fn can_disable_last(&self) -> bool {
+        !self.last_commit.is_empty()
+    }
+
+    /// 直前の確定で記録した語を無効にする。無効にした語を返す。
+    pub fn disable_last(&mut self) -> Result<Vec<Clause>> {
+        let clauses = std::mem::take(&mut self.last_commit);
+        for clause in &clauses {
+            self.set_disabled(clause, true)?;
+        }
+        Ok(clauses)
+    }
+
+    /// 無効フラグも含めてすべて消し、初期状態に戻す。ファイルもすぐに消す。
+    pub fn clear(&mut self) -> Result<()> {
+        self.db = empty()?;
+        self.last_commit.clear();
+        self.dirty = false;
+        erase(&file::temporary_path(&self.path))?;
+        erase(&self.path)
+    }
+
+    /// 変更があれば保存する。
+    pub fn save(&mut self) -> Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let plain = self.db.serialize("main")?;
+        let protected = self.protector.protect(&plain)?;
+        drop(plain);
+        file::replace(&self.path, &[MAGIC, &protected])?;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+fn is_usable(clause: &Clause) -> bool {
+    !clause.reading.is_empty()
+        && !clause.surface.is_empty()
+        && clause.surface.chars().count() <= MAX_SURFACE_CHARS
+        && !clause
+            .reading
+            .chars()
+            .chain(clause.surface.chars())
+            .any(char::is_control)
+}
+
+/// 確定回数を、最後に使ってからの時間で割り引く。
+fn score(count: u32, last_used: i64, now: i64) -> f64 {
+    let age = now.saturating_sub(last_used).max(0) as f64;
+    f64::from(count) * 0.5f64.powf(age / HALF_LIFE)
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// 消した行の内容が、保存するデータに残らないようにする。
+fn configure(db: &Connection) -> Result<()> {
+    db.pragma_update(None, "secure_delete", true)?;
+    Ok(())
+}
+
+fn empty() -> Result<Connection> {
+    let db = Connection::open_in_memory()?;
+    configure(&db)?;
+    db.execute_batch(
+        "CREATE TABLE learning (
+             reading   TEXT NOT NULL,
+             surface   TEXT NOT NULL,
+             count     INTEGER NOT NULL DEFAULT 1,
+             last_used INTEGER NOT NULL,
+             disabled  INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (reading, surface)
+         );",
+    )?;
+    Ok(db)
+}
+
+fn load(plain: &[u8]) -> Result<Connection> {
+    let mut db = Connection::open_in_memory()?;
+    db.deserialize_read_exact("main", plain, plain.len(), false)?;
+    configure(&db)?;
+    let state: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if state != "ok" {
+        bail!("整合性の確認に失敗しました");
+    }
+    db.prepare("SELECT reading, surface, count, last_used, disabled FROM learning")?;
+    Ok(db)
+}
+
+/// 中身を0で上書きしてから消す。SSDでは古い内容が物理的に残りうるが、暗号化済み。
+fn erase(path: &Path) -> Result<()> {
+    let mut file = match OpenOptions::new().write(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let length = usize::try_from(file.metadata()?.len())?;
+    file.write_all(&vec![0; length])?;
+    file.sync_all()?;
+    drop(file);
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protect::default_protector;
+    use tempfile::TempDir;
+
+    const DAY: i64 = 24 * 60 * 60;
+
+    fn open(dir: &TempDir) -> Learning {
+        open_with(dir, DEFAULT_LIMIT)
+    }
+
+    fn open_with(dir: &TempDir, limit: usize) -> Learning {
+        Learning::open(&dir.path().join("learning.dat"), default_protector(), limit).unwrap()
+    }
+
+    fn kanji() -> Clause {
+        Clause::new("かんじ", "漢字")
+    }
+
+    fn contains(bytes: &[u8], text: &str) -> bool {
+        bytes.windows(text.len()).any(|w| w == text.as_bytes())
+    }
+
+    #[test]
+    fn unreadable_data_can_be_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("learning.dat");
+        fs::write(&path, b"broken").unwrap();
+        assert!(Learning::open(&path, default_protector(), 10).is_err());
+        assert!(path.exists());
+        let learning = Learning::reset(&path, default_protector(), 10).unwrap();
+        assert!(learning.list("").unwrap().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn learned_words_survive_reopening() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning.save().unwrap();
+        assert_eq!(open(&dir).lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn frequent_and_recent_words_come_first() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let other = Clause::new("かんじ", "幹事");
+        for _ in 0..3 {
+            learning.record_at(&[kanji()], false, 0).unwrap();
+        }
+        learning.record_at(&[other], false, 0).unwrap();
+        assert_eq!(learning.lookup_at("かんじ", 0).unwrap(), ["漢字", "幹事"]);
+
+        // 90日たつと3回分は約0.4回分になり、新しい1回に負ける
+        let later = 90 * DAY;
+        learning
+            .record_at(&[Clause::new("かんじ", "感じ")], false, later)
+            .unwrap();
+        assert_eq!(learning.lookup_at("かんじ", later).unwrap()[0], "感じ");
+    }
+
+    #[test]
+    fn off_neither_records_nor_uses_but_keeps_data() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning.set_enabled(false);
+        learning
+            .record(&[Clause::new("かいぎ", "会議")], false)
+            .unwrap();
+        assert!(learning.lookup("かんじ").unwrap().is_empty());
+        assert_eq!(learning.list("").unwrap().len(), 1);
+        learning.set_enabled(true);
+        assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn disabling_keeps_data_and_survives_reuse_and_reopening() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        assert!(learning.set_disabled(&kanji(), true).unwrap());
+        learning.record(&[kanji()], false).unwrap();
+        learning.save().unwrap();
+
+        let mut learning = open(&dir);
+        assert!(learning.lookup("かんじ").unwrap().is_empty());
+        let listed = learning.list("").unwrap();
+        assert_eq!((listed.len(), listed[0].disabled), (1, true));
+
+        assert!(learning.set_disabled(&kanji(), false).unwrap());
+        assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn prediction_matches_the_prefix_and_respects_off_and_disabled() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let meeting = Clause::new("かいぎ", "会議");
+        learning.record(&[kanji(), meeting.clone()], false).unwrap();
+        assert_eq!(
+            learning.predict(&["かん".to_string()], 9).unwrap(),
+            [kanji()]
+        );
+        assert_eq!(learning.predict(&["か".to_string()], 9).unwrap().len(), 2);
+        let overlapping = ["か".to_string(), "かん".to_string()];
+        assert_eq!(learning.predict(&overlapping, 9).unwrap().len(), 2);
+        assert_eq!(learning.predict(&["か".to_string()], 1).unwrap().len(), 1);
+        assert!(learning.predict(&["".to_string()], 9).unwrap().is_empty());
+
+        learning.set_disabled(&kanji(), true).unwrap();
+        assert_eq!(learning.predict(&["か".to_string()], 9).unwrap(), [meeting]);
+        learning.set_enabled(false);
+        assert!(learning.predict(&["か".to_string()], 9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn disabling_an_unknown_word_reports_nothing_changed() {
+        let dir = TempDir::new().unwrap();
+        assert!(!open(&dir).set_disabled(&kanji(), true).unwrap());
+    }
+
+    #[test]
+    fn last_commit_can_be_disabled_once() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let meeting = Clause::new("かいぎ", "会議");
+        learning.record(&[kanji()], false).unwrap();
+        learning
+            .record(std::slice::from_ref(&meeting), false)
+            .unwrap();
+        assert_eq!(learning.disable_last().unwrap(), [meeting]);
+        assert!(learning.disable_last().unwrap().is_empty());
+        assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn private_input_is_not_recorded_or_mistaken_for_last_commit() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning
+            .record(&[Clause::new("ひみつ", "秘密")], true)
+            .unwrap();
+        assert!(learning.list("ひみつ").unwrap().is_empty());
+        assert!(learning.disable_last().unwrap().is_empty());
+        assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn long_text_and_control_characters_are_not_recorded() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let long = "長".repeat(MAX_SURFACE_CHARS + 1);
+        learning
+            .record(
+                &[Clause::new("ながい", long), Clause::new("あ", "亜\n")],
+                false,
+            )
+            .unwrap();
+        assert!(learning.list("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pruning_drops_old_words_but_never_disabled_ones() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open_with(&dir, 2);
+        learning.record_at(&[kanji()], false, 1).unwrap();
+        learning.set_disabled(&kanji(), true).unwrap();
+        for (time, reading) in [(2, "あ"), (3, "い"), (4, "う")] {
+            learning
+                .record_at(&[Clause::new(reading, "字")], false, time)
+                .unwrap();
+        }
+        let left: Vec<_> = learning
+            .list("")
+            .unwrap()
+            .into_iter()
+            .map(|e| e.reading)
+            .collect();
+        assert_eq!(left, ["う", "い", "かんじ"]);
+    }
+
+    #[test]
+    fn list_searches_reading_and_surface_literally() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning
+            .record(&[kanji(), Clause::new("かいぎ", "会議")], false)
+            .unwrap();
+        assert_eq!(learning.list("かん").unwrap().len(), 1);
+        assert_eq!(learning.list("議").unwrap().len(), 1);
+        assert!(learning.list("%").unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_removes_everything_including_flags_and_the_file() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning.set_disabled(&kanji(), true).unwrap();
+        learning.save().unwrap();
+        learning.clear().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        assert!(learning.disable_last().unwrap().is_empty());
+
+        learning.record(&[kanji()], false).unwrap();
+        assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+        assert_eq!(learning.list("").unwrap()[0].count, 1);
+    }
+
+    #[test]
+    fn pruned_words_leave_no_trace_in_the_database() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open_with(&dir, 1);
+        learning
+            .record_at(&[Clause::new("けす", "消去対象")], false, 1)
+            .unwrap();
+        learning.record_at(&[kanji()], false, 2).unwrap();
+        let plain = learning.db.serialize("main").unwrap();
+        assert!(contains(&plain, "漢字"));
+        assert!(!contains(&plain, "消去対象"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_file_is_encrypted() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning.save().unwrap();
+        let file = fs::read(dir.path().join("learning.dat")).unwrap();
+        assert!(!contains(&file, "漢字") && !contains(&file, "かんじ"));
+        assert!(!contains(&file, "SQLite"));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn damaged_file_is_an_error_and_is_left_alone() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("learning.dat");
+        for broken in [&b"broken"[..], b"OSKRLRN1broken"] {
+            fs::write(&path, broken).unwrap();
+            assert!(Learning::open(&path, default_protector(), 10).is_err());
+            assert_eq!(fs::read(&path).unwrap(), broken);
+        }
+    }
+
+    /// 上限まで入れたときの速さを見る。`cargo test --release -- --ignored --nocapture`
+    #[test]
+    #[ignore = "速度の測定用"]
+    fn speed_at_the_limit() {
+        use std::time::Instant;
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let words: Vec<_> = (0..DEFAULT_LIMIT)
+            .map(|i| Clause::new(format!("よみ{i}"), format!("表記{i}")))
+            .collect();
+        learning.record(&words, false).unwrap();
+        let time = |name: &str, run: &mut dyn FnMut()| {
+            let started = Instant::now();
+            run();
+            println!("{name}: {:.2}ms", started.elapsed().as_secs_f64() * 1000.0);
+        };
+        time("記録", &mut || {
+            learning.record(&[kanji()], false).unwrap()
+        });
+        time("検索", &mut || drop(learning.lookup("かんじ").unwrap()));
+        time("保存", &mut || learning.save().unwrap());
+        time("読み込み", &mut || drop(open(&dir)));
+        let size = fs::metadata(dir.path().join("learning.dat")).unwrap().len();
+        println!("ファイル: {}KB", size / 1000);
+    }
+}

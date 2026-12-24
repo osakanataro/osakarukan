@@ -1,0 +1,202 @@
+//! アプリに読み込まれるDLLと、変換プロセスの間の通信。
+//!
+//! PCの中だけで使う名前付きパイプで、長さ（4バイト）とJSONを送り合う。
+
+use std::io::{Error, ErrorKind, Read, Result, Write};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+pub mod pipe;
+
+/// 1件の大きさの上限。壊れた長さを読んで、大量のメモリーを確保しないようにする。
+const MAX_BYTES: usize = 1 << 20;
+
+/// DLLから変換プロセスへの依頼。キーは`Ctrl+Left`や`a`のような名前で表す。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    /// このキーを処理するかだけを尋ねる。入力の状態は変わらない。
+    Test(String),
+    Press(String),
+    /// 未確定の文字を捨てる。
+    Discard,
+    /// 設定画面からの依頼。返事は`Reply`ではなく`Answer`。
+    Manage(Manage),
+}
+
+/// 設定画面から変換プロセスへの依頼。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Manage {
+    State,
+    Set(Preferences),
+    /// 学習した語の一覧。新しい順。
+    Learned {
+        query: String,
+    },
+    SetDisabled {
+        reading: String,
+        surface: String,
+        disabled: bool,
+    },
+    ClearLearning,
+    /// ユーザー辞書の一覧。登録した順。
+    Words {
+        query: String,
+    },
+    AddWord(Word),
+    RemoveWord {
+        reading: String,
+        surface: String,
+    },
+}
+
+/// 設定画面への返事。エラーは、そのまま画面に出せる文。
+pub type Answer = std::result::Result<Report, String>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Report {
+    State(Status),
+    Learned(Page<Learned>),
+    Words(Page<Word>),
+    /// 対象があって変更したなら`true`。
+    Changed(bool),
+}
+
+/// 一覧の先頭。`total`は、送らなかった分も含む件数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Page<T> {
+    pub total: usize,
+    pub items: Vec<T>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    /// `ms-ime`、`atok`、`google`のどれか。
+    pub style: String,
+    pub learning: bool,
+    pub prediction: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub preferences: Preferences,
+    /// 学習データを読めたか。読めなければ、全削除するまで学習は動かない。
+    pub learning_works: bool,
+    /// ユーザー辞書を読めたか。
+    pub words_work: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Learned {
+    pub reading: String,
+    pub surface: String,
+    pub count: u32,
+    /// 最後に使った時刻。1970年からの秒数。
+    pub last_used: i64,
+    pub disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub reading: String,
+    pub surface: String,
+    pub note: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    /// `false`なら、キーをそのままアプリに渡す。
+    pub consumed: bool,
+    /// アプリに送る、確定した文字。
+    pub commit: String,
+    pub screen: Screen,
+}
+
+/// 画面に出すもの。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    /// 日本語入力がオンか。
+    pub on: bool,
+    /// 未確定の文字。変換中は1つが1文節。
+    pub parts: Vec<Part>,
+    /// 未確定の文字の中での、カーソルの位置（文字数）。
+    pub cursor: usize,
+    /// 今のページの候補。
+    pub candidates: Vec<Item>,
+    /// `candidates`の中で選んでいる位置。
+    pub selected: Option<usize>,
+    /// 今のページ（0から）と、ページの数。
+    pub page: (usize, usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub text: String,
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    pub text: String,
+    /// 学習による候補。印を付けて表示する。
+    pub learned: bool,
+}
+
+/// 送る形にする。
+pub fn encode(message: &impl Serialize) -> Result<Vec<u8>> {
+    let body = serde_json::to_vec(message)?;
+    if body.len() > MAX_BYTES {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
+    bytes.extend(body);
+    Ok(bytes)
+}
+
+pub fn write(to: &mut impl Write, message: &impl Serialize) -> Result<()> {
+    to.write_all(&encode(message)?)
+}
+
+pub fn read<T: DeserializeOwned>(from: &mut impl Read) -> Result<T> {
+    let mut length = [0; 4];
+    from.read_exact(&mut length)?;
+    let length = u32::from_le_bytes(length) as usize;
+    if length > MAX_BYTES {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body)?;
+    // 受け取った内容には入力した文字があるので、エラーに含めない
+    serde_json::from_slice(&body).map_err(|_| Error::from(ErrorKind::InvalidData))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_come_back_the_same() {
+        let requests = [
+            Request::Test("Ctrl+a".into()),
+            Request::Press("あ".into()),
+            Request::Discard,
+        ];
+        let mut bytes = Vec::new();
+        for request in &requests {
+            write(&mut bytes, request).unwrap();
+        }
+        let mut from = bytes.as_slice();
+        for request in &requests {
+            assert_eq!(&read::<Request>(&mut from).unwrap(), request);
+        }
+        assert!(read::<Request>(&mut from).is_err());
+    }
+
+    #[test]
+    fn broken_messages_are_errors() {
+        assert!(read::<Request>(&mut [255; 8].as_slice()).is_err());
+        let error = read::<Request>(&mut b"\x05\0\0\0himit".as_slice()).unwrap_err();
+        assert!(!error.to_string().contains("himit"));
+    }
+}

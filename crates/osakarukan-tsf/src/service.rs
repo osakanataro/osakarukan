@@ -1,0 +1,360 @@
+//! テキストサービスの本体。アプリの1つのスレッドに1つ作られる。
+
+use std::cell::{Cell, RefCell};
+use std::ops::Deref;
+use std::rc::Rc;
+
+use osakarukan_ipc::{Reply, Request};
+use windows::Win32::Foundation::{E_UNEXPECTED, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_CategoryMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCategoryMgr,
+    ITfCompartmentMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
+    ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
+    ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource,
+    ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
+    ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+};
+use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
+
+use crate::connection::Connection;
+use crate::edit::{self, Composition, Marks};
+use crate::local::Local;
+use crate::window::Window;
+use crate::{Alive, attribute, guard, keys};
+
+/// アプリとのつながり。`Activate`から`Deactivate`まで持つ。
+#[derive(Clone)]
+struct Active {
+    manager: ITfThreadMgr,
+    client: u32,
+    /// フォーカスの通知の登録番号。
+    cookie: Option<u32>,
+    marks: Marks,
+}
+
+#[implement(
+    ITfTextInputProcessorEx,
+    ITfTextInputProcessor,
+    ITfKeyEventSink,
+    ITfCompositionSink,
+    ITfDisplayAttributeProvider,
+    ITfThreadMgrEventSink,
+    Agile = false
+)]
+pub struct TextService(Local<State>);
+
+impl Deref for TextService {
+    type Target = State;
+
+    fn deref(&self) -> &State {
+        &self.0
+    }
+}
+
+/// TSFを呼ぶと、その中から別のメソッドが呼ばれることがある。
+/// `RefCell`を借りたままTSFを呼ばないこと。
+pub struct State {
+    active: RefCell<Option<Active>>,
+    connection: RefCell<Connection>,
+    composition: Composition,
+    window: Rc<Window>,
+    /// 日本語入力がオンか。変換プロセスの状態の写し。
+    on: Cell<bool>,
+    _alive: Alive,
+}
+
+impl TextService {
+    pub fn new() -> Self {
+        Self(Local::new(State {
+            active: RefCell::default(),
+            connection: RefCell::default(),
+            composition: Composition::default(),
+            window: Rc::new(Window::new()),
+            on: Cell::new(false),
+            _alive: Alive::new(),
+        }))
+    }
+}
+
+impl State {
+    fn active(&self) -> Result<Active> {
+        self.active.borrow().clone().ok_or(E_UNEXPECTED.into())
+    }
+
+    fn ask(&self, request: &Request) -> Option<Reply> {
+        self.connection.borrow_mut().request(request)
+    }
+
+    /// このアプリの、この位置で日本語を入力してよいか。
+    fn is_allowed(&self, context: &ITfContext, client: u32) -> bool {
+        if self.composition.borrow().is_some() {
+            return true;
+        }
+        let is_set = |id| -> Result<bool> {
+            let compartments: ITfCompartmentMgr = context.cast()?;
+            let value = unsafe { compartments.GetCompartment(id)?.GetValue()? };
+            Ok(edit::number_of(&value) != 0)
+        };
+        let is_disabled = [
+            &GUID_COMPARTMENT_KEYBOARD_DISABLED,
+            &GUID_COMPARTMENT_EMPTYCONTEXT,
+        ]
+        .into_iter()
+        .any(|id| is_set(id).unwrap_or(false));
+        !is_disabled && !edit::is_password(context, client)
+    }
+
+    fn test(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
+        let Some(name) = keys::name(key.0 as u16) else {
+            return Ok(false.into());
+        };
+        // オフの間の普通の文字は、変換プロセスに尋ねるまでもなくアプリに渡す
+        if !self.on.get() && name.chars().count() == 1 {
+            return Ok(false.into());
+        }
+        if !self.is_allowed(context, self.active()?.client) {
+            return Ok(false.into());
+        }
+        let Some(reply) = self.ask(&Request::Test(name)) else {
+            self.lost();
+            return Ok(false.into());
+        };
+        // 変換プロセスが始め直されていれば、状態がずれている
+        let _ = self.show_state(&self.active()?, reply.screen.on);
+        Ok(reply.consumed.into())
+    }
+
+    /// 変換プロセスを使えなくなった。見えている文字はアプリに残し、普通の入力に戻す。
+    fn lost(&self) {
+        self.end_composition();
+        if let Ok(active) = self.active() {
+            let _ = self.show_state(&active, false);
+        }
+    }
+
+    /// 未確定の文字を、見えているまま確定する。未確定の文字がなければ`false`。
+    fn end_composition(&self) -> bool {
+        self.window.hide();
+        let composition = self.composition.borrow_mut().take();
+        let (Some(composition), Ok(active)) = (composition, self.active()) else {
+            return false;
+        };
+        let _ = edit::finish(active.client, composition);
+        true
+    }
+
+    /// 日本語入力のオン/オフをWindowsに伝える。
+    fn show_state(&self, active: &Active, on: bool) -> Result<()> {
+        if self.on.replace(on) == on {
+            return Ok(());
+        }
+        let compartments: ITfCompartmentMgr = active.manager.cast()?;
+        unsafe {
+            compartments
+                .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?
+                .SetValue(active.client, &edit::number(on.into()))
+        }
+    }
+}
+
+impl TextService_Impl {
+    fn press(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
+        // 確認をせずに送ってくるアプリもあるので、ここでも確かめる
+        if !self.test(context, key)?.as_bool() {
+            return Ok(false.into());
+        }
+        let Some(reply) = keys::name(key.0 as u16).and_then(|name| self.ask(&Request::Press(name)))
+        else {
+            self.lost();
+            return Ok(false.into());
+        };
+        let active = self.active()?;
+        // 状態を伝えられなくても、入力は続ける
+        let _ = self.show_state(&active, reply.screen.on);
+        self.show(context, &active, Rc::new(reply.clone()))?;
+        Ok(reply.consumed.into())
+    }
+
+    fn show(&self, context: &ITfContext, active: &Active, reply: Rc<Reply>) -> Result<()> {
+        if reply.screen.candidates.is_empty() {
+            self.window.hide();
+        }
+        let sink: ITfCompositionSink = self.to_interface();
+        let (window, screen) = (self.window.clone(), reply.clone());
+        let shown = edit::update(
+            context,
+            active.client,
+            &self.composition,
+            &sink,
+            active.marks,
+            &reply,
+            move |place| window.show(&screen.screen, place),
+        );
+        if shown.is_err() && self.composition.borrow().is_none() {
+            // アプリに出せなかった文字を、変換プロセスだけが持ち続けないようにする
+            self.window.hide();
+            self.ask(&Request::Discard);
+        }
+        shown
+    }
+
+    fn activate(&self, manager: &ITfThreadMgr, client: u32) -> Result<()> {
+        let marks = unsafe {
+            let categories: ITfCategoryMgr =
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER)?;
+            Marks {
+                plain: categories.RegisterGUID(&attribute::PLAIN)?,
+                focused: categories.RegisterGUID(&attribute::FOCUSED)?,
+            }
+        };
+        let mut active = Active {
+            manager: manager.clone(),
+            client,
+            cookie: None,
+            marks,
+        };
+        *self.active.borrow_mut() = Some(active.clone());
+        unsafe {
+            let keys: ITfKeyEventSink = self.to_interface();
+            manager
+                .cast::<ITfKeystrokeMgr>()?
+                .AdviseKeyEventSink(client, &keys, true)?;
+            let focus: ITfThreadMgrEventSink = self.to_interface();
+            active.cookie = Some(
+                manager
+                    .cast::<ITfSource>()?
+                    .AdviseSink(&ITfThreadMgrEventSink::IID, &focus)?,
+            );
+        }
+        *self.active.borrow_mut() = Some(active);
+        // 最初の打鍵で待たせないように、先に始めておく
+        self.connection.borrow_mut().connect();
+        Ok(())
+    }
+
+    fn deactivate(&self) {
+        self.end_composition();
+        self.window.close();
+        self.on.set(false);
+        *self.connection.borrow_mut() = Connection::default();
+        let Some(active) = self.active.borrow_mut().take() else {
+            return;
+        };
+        unsafe {
+            if let Ok(keys) = active.manager.cast::<ITfKeystrokeMgr>() {
+                let _ = keys.UnadviseKeyEventSink(active.client);
+            }
+            if let (Ok(source), Some(cookie)) = (active.manager.cast::<ITfSource>(), active.cookie)
+            {
+                let _ = source.UnadviseSink(cookie);
+            }
+        }
+    }
+}
+
+impl ITfTextInputProcessor_Impl for TextService_Impl {
+    fn Activate(&self, manager: Ref<ITfThreadMgr>, client: u32) -> Result<()> {
+        self.ActivateEx(manager, client, 0)
+    }
+
+    fn Deactivate(&self) -> Result<()> {
+        guard(|| {
+            self.deactivate();
+            Ok(())
+        })
+    }
+}
+
+impl ITfTextInputProcessorEx_Impl for TextService_Impl {
+    fn ActivateEx(&self, manager: Ref<ITfThreadMgr>, client: u32, _: u32) -> Result<()> {
+        guard(|| {
+            self.activate(manager.ok()?, client)
+                .inspect_err(|_| self.deactivate())
+        })
+    }
+}
+
+impl ITfKeyEventSink_Impl for TextService_Impl {
+    fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
+        guard(|| {
+            if !foreground.as_bool() {
+                self.window.hide();
+            }
+            Ok(())
+        })
+    }
+
+    fn OnTestKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        guard(|| self.test(context.ok()?, key))
+    }
+
+    fn OnTestKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+        Ok(false.into())
+    }
+
+    fn OnKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
+        guard(|| self.press(context.ok()?, key))
+    }
+
+    fn OnKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+        Ok(false.into())
+    }
+
+    fn OnPreservedKey(&self, _: Ref<ITfContext>, _: *const GUID) -> Result<BOOL> {
+        Ok(false.into())
+    }
+}
+
+impl ITfCompositionSink_Impl for TextService_Impl {
+    /// アプリの側から未確定の状態を終えられた。文字はアプリに残るので、こちらの状態だけを消す。
+    fn OnCompositionTerminated(&self, _: u32, _: Ref<ITfComposition>) -> Result<()> {
+        guard(|| {
+            let ended = self.composition.borrow_mut().take();
+            if ended.is_some() {
+                self.window.hide();
+                self.ask(&Request::Discard);
+            }
+            Ok(())
+        })
+    }
+}
+
+impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
+    fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
+        Ok(attribute::all())
+    }
+
+    fn GetDisplayAttributeInfo(&self, id: *const GUID) -> Result<ITfDisplayAttributeInfo> {
+        attribute::find(unsafe { id.as_ref() }.copied().unwrap_or_default())
+    }
+}
+
+impl ITfThreadMgrEventSink_Impl for TextService_Impl {
+    fn OnInitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnUninitDocumentMgr(&self, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnSetFocus(&self, _: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
+        guard(|| {
+            // 移った先の欄に、前の欄の未確定の文字を持ち込まない
+            if self.end_composition() {
+                self.ask(&Request::Discard);
+            }
+            Ok(())
+        })
+    }
+
+    fn OnPushContext(&self, _: Ref<ITfContext>) -> Result<()> {
+        Ok(())
+    }
+
+    fn OnPopContext(&self, _: Ref<ITfContext>) -> Result<()> {
+        Ok(())
+    }
+}

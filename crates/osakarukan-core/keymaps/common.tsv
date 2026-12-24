@@ -1,0 +1,36 @@
+# 3種類に共通する割り当て。列は、状態、操作、キー（空白区切り）。
+Off	TurnOn	Zenkaku ImeOn
+Empty Typing Predicting Converting	TurnOff	Zenkaku
+Empty	TurnOff	ImeOff
+Empty Typing	HiraganaMode	ImeOn
+Empty	InsertSpace	Space
+Empty	InsertOtherSpace	Shift+Space
+Empty	DisableLastCommit	Ctrl+Shift+Backspace
+Typing	Convert	Space Shift+Space Henkan
+Typing	NextCandidate	Tab
+Typing	Commit	Enter Ctrl+m
+Typing	Backspace	Backspace Ctrl+h
+Typing	Delete	Delete Ctrl+g
+Typing	Clear	Escape
+Typing	CursorLeft	Left Ctrl+k
+Typing	CursorRight	Right Ctrl+l
+Typing	CursorStart	Ctrl+Left
+Typing	CursorEnd	Ctrl+Right
+Typing Converting	ToHiragana	F6 Ctrl+u
+Typing Converting	ToKatakana	F7 Ctrl+i
+Typing Converting	ToHalfKatakana	F8 Ctrl+o
+Typing Converting	ToFullAlphanumeric	F9 Ctrl+p
+Typing Converting	ToHalfAlphanumeric	F10
+Predicting	NextCandidate	Tab Space
+Predicting	PreviousCandidate	Shift+Tab Up
+Predicting	Commit	Enter Ctrl+m
+Predicting	Cancel	Escape Backspace Ctrl+h
+Predicting Converting	DisableLearned	Ctrl+Delete
+Converting	NextCandidate	Space
+Converting	PreviousCandidate	Up Shift+Tab
+Converting	Commit	Enter Ctrl+m
+Converting	Cancel	Escape Backspace Ctrl+h
+Converting	FirstClause	Ctrl+Left
+Converting	LastClause	Ctrl+Right
+Converting	Shorten	Ctrl+k
+Converting	Lengthen	Ctrl+l

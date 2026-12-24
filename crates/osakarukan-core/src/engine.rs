@@ -1,0 +1,168 @@
+//! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
+
+use anyhow::Result;
+
+use crate::learning::{Clause, Learning};
+use crate::predict::{self, Prediction, Words};
+use crate::sentence::{self, Segment, Sentences};
+use crate::user_dictionary::UserDictionary;
+use crate::{Candidate, Converter};
+
+pub struct Engine {
+    pub converter: Converter,
+    pub learning: Option<Learning>,
+    pub user: Option<UserDictionary>,
+    prediction: bool,
+}
+
+impl Engine {
+    /// 予測変換は、初期状態でオン。
+    pub fn new(converter: Converter) -> Self {
+        Self {
+            converter,
+            learning: None,
+            user: None,
+            prediction: true,
+        }
+    }
+
+    pub fn is_prediction_enabled(&self) -> bool {
+        self.prediction
+    }
+
+    pub fn set_prediction_enabled(&mut self, enabled: bool) {
+        self.prediction = enabled;
+    }
+
+    /// 文を変換し、文節に分けて返す。`context`は入力位置より前の文。
+    pub fn convert(&self, reading: &str, context: &str) -> Result<Vec<Segment>> {
+        self.sentences(|s| s.convert(reading, context))
+    }
+
+    /// `index`番目の文節の候補。今の表記が先頭になる。
+    pub fn candidates(
+        &self,
+        segments: &[Segment],
+        index: usize,
+        context: &str,
+    ) -> Result<Vec<Candidate>> {
+        let Some(segment) = segments.get(index) else {
+            return Ok(Vec::new());
+        };
+        let (extra, dictionary) = self.sentences(|s| s.extra_for(segment))?;
+        self.converter.candidates(
+            &segment.reading,
+            &left_of(segments, index, context),
+            Some(&segment.surface),
+            &extra,
+            &dictionary,
+        )
+    }
+
+    /// `index`番目の文節を、選んだ候補にする。
+    pub fn choose(&self, segments: &mut [Segment], index: usize, candidate: &Candidate) {
+        if let Some(segment) = segments.get_mut(index) {
+            let dictionary = self.converter.system_dictionary();
+            sentence::choose(segment, &candidate.surface, candidate.source, dictionary);
+        }
+    }
+
+    /// `index`番目の文節の読みを`length`文字にする。後ろの文節は変換し直す。
+    ///
+    /// 長さが0か、残りの読みより長ければ何もせず`false`。
+    pub fn resize(
+        &self,
+        segments: &mut Vec<Segment>,
+        index: usize,
+        length: usize,
+        context: &str,
+    ) -> Result<bool> {
+        let rest: String = segments[index.min(segments.len())..]
+            .iter()
+            .map(|s| s.reading.as_str())
+            .collect();
+        if length == 0 || length > rest.chars().count() {
+            return Ok(false);
+        }
+        let split = rest.chars().take(length).map(char::len_utf8).sum();
+        let (reading, after) = rest.split_at(split);
+        let mut left = left_of(segments, index, context);
+        let resized = self.sentences(|s| s.convert_one(reading, &left))?;
+        left.push_str(&resized.surface);
+        let following = self.convert(after, &left)?;
+        segments.truncate(index);
+        segments.push(resized);
+        segments.extend(following);
+        Ok(true)
+    }
+
+    /// 確定した文節のうち、利用者が選んだものを学習する。学習したら`true`。
+    pub fn commit(&mut self, segments: &[Segment], private: bool) -> Result<bool> {
+        self.learn(&sentence::lessons(segments), private)
+    }
+
+    /// 確定した予測を学習する。学習したら`true`。
+    pub fn commit_prediction(&mut self, prediction: &Prediction, private: bool) -> Result<bool> {
+        let clause = Clause::new(prediction.reading.as_str(), prediction.surface.as_str());
+        self.learn(&[clause], private)
+    }
+
+    fn learn(&mut self, clauses: &[Clause], private: bool) -> Result<bool> {
+        let Some(learning) = &mut self.learning else {
+            return Ok(false);
+        };
+        learning.record(clauses, private)?;
+        Ok(learning.can_disable_last())
+    }
+
+    /// 学習による候補を無効にする。助詞などを除いて覚えた語も対象。
+    pub fn disable(&mut self, segment: &Segment, surface: &str) -> Result<bool> {
+        let Some(learning) = &mut self.learning else {
+            return Ok(false);
+        };
+        let mut found = false;
+        for form in sentence::learned_forms(segment, surface) {
+            found |= learning.set_disabled(&form, true)?;
+        }
+        Ok(found)
+    }
+
+    /// 入力途中の予測。`text`は確定したかな、`expansions`は続くローマ字がなりうるかな。
+    ///
+    /// オフの間は、検索も含めて何もしない。
+    pub fn predict(
+        &self,
+        text: &str,
+        expansions: &[String],
+        limit: usize,
+    ) -> Result<Vec<Prediction>> {
+        if !self.prediction {
+            return Ok(Vec::new());
+        }
+        let words = Words {
+            learning: self.learning.as_ref(),
+            user: self.user.as_ref(),
+            dictionary: self.converter.system_dictionary(),
+        };
+        predict::search(text, expansions, &words, limit)
+    }
+
+    fn sentences<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> Result<T> {
+        let llm = |reading: &str, context: &str| {
+            let best = self.converter.best(reading, context, None)?;
+            Ok(best.unwrap_or_else(|| reading.to_string()))
+        };
+        run(&Sentences {
+            learning: self.learning.as_ref(),
+            user: self.user.as_ref(),
+            dictionary: self.converter.system_dictionary(),
+            llm: &llm,
+        })
+    }
+}
+
+/// `index`番目の文節より前の文。
+fn left_of(segments: &[Segment], index: usize, context: &str) -> String {
+    let before = segments.iter().take(index).map(|s| s.surface.as_str());
+    std::iter::once(context).chain(before).collect()
+}

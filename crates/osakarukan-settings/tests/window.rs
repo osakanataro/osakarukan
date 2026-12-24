@@ -1,0 +1,338 @@
+//! 本物の変換プロセスにつないで設定画面を開き、部品を操作する。
+//!
+//! 先に`cargo build --release`を行い、次の環境変数を指定して`--ignored`で動かす。
+//! - `OSAKARUKAN_BUILD`：変換プロセスがあるフォルダー
+//! - `OSAKARUKAN_MODEL`、`OSAKARUKAN_DICT`：モデルと辞書
+//! - `OSAKARUKAN_SHOTS`：画面の画像（BMP）を置くフォルダー。なくてもよい
+
+#![cfg(windows)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
+use osakarukan_ipc::pipe::{Client, TEST_NAME};
+use osakarukan_ipc::{Learned, Manage, Report, Request, Status, Word};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::UI::Controls::{TCM_GETITEMCOUNT, TCM_SETCURFOCUS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_DOWN};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, PCWSTR, w};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn variable(name: &str) -> PathBuf {
+    let value = std::env::var_os(name);
+    value.unwrap_or_else(|| panic!("{name}がありません")).into()
+}
+
+fn wait<T>(what: &str, mut find: impl FnMut() -> Option<T>) -> T {
+    let started = Instant::now();
+    loop {
+        if let Some(found) = find() {
+            return found;
+        }
+        assert!(started.elapsed() < TIMEOUT, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// このプロセスが出した、見えているウィンドウ。
+fn find(process: u32, class: PCWSTR) -> Option<HWND> {
+    let mut after = None;
+    while let Ok(window) = unsafe { FindWindowExW(None, after, class, None) } {
+        let mut owner = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+        if owner == process && unsafe { IsWindowVisible(window) }.as_bool() {
+            return Some(window);
+        }
+        after = Some(window);
+    }
+    None
+}
+
+struct Screen {
+    main: HWND,
+    process: u32,
+}
+
+impl Screen {
+    fn item(&self, id: i32) -> HWND {
+        unsafe { GetDlgItem(Some(self.main), id) }.unwrap()
+    }
+
+    fn send(&self, id: i32, message: u32, wide: usize) -> isize {
+        unsafe { SendMessageW(self.item(id), message, Some(WPARAM(wide)), None).0 }
+    }
+
+    fn click(&self, id: i32) {
+        assert!(self.is_enabled(id), "{id}を押せない");
+        self.send(id, BM_CLICK, 0);
+    }
+
+    fn is_enabled(&self, id: i32) -> bool {
+        unsafe { IsWindowEnabled(self.item(id)) }.as_bool()
+    }
+
+    fn write(&self, id: i32, text: &str) {
+        let text = HSTRING::from(text);
+        let text = LPARAM(text.as_ptr() as isize);
+        unsafe { SendMessageW(self.item(id), WM_SETTEXT, None, Some(text)) };
+    }
+
+    fn message(&self) -> String {
+        let mut buffer = [0; 200];
+        let length = unsafe { GetWindowTextW(self.item(901), &mut buffer) };
+        String::from_utf16_lossy(&buffer[..length as usize])
+    }
+
+    fn rows(&self, id: i32) -> isize {
+        self.send(id, windows::Win32::UI::Controls::LVM_GETITEMCOUNT, 0)
+    }
+
+    /// 一覧の先頭の行を選ぶ。
+    fn choose_first(&self, id: i32, button: i32) {
+        self.send(id, WM_KEYDOWN, VK_DOWN.0.into());
+        assert!(
+            self.is_enabled(button) || {
+                self.send(id, WM_KEYDOWN, VK_DOWN.0.into());
+                self.is_enabled(button)
+            }
+        );
+    }
+
+    /// 確認の画面が出る操作を行い、`yes`か「いいえ」で答える。
+    fn click_and_answer(&self, id: i32, yes: bool) {
+        assert!(self.is_enabled(id));
+        unsafe { PostMessageW(Some(self.item(id)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
+        let question = wait("確認が出ない", || find(self.process, w!("#32770")));
+        let answer = if yes { IDYES } else { IDNO };
+        let command = WPARAM(answer.0 as usize);
+        unsafe { PostMessageW(Some(question), WM_COMMAND, command, LPARAM(0)).unwrap() };
+        wait("確認が閉じない", || {
+            find(self.process, w!("#32770")).is_none().then_some(())
+        });
+        // 操作が終わるまで待つ
+        unsafe { SendMessageW(self.main, WM_NULL, None, None) };
+    }
+
+    fn save(&self, name: &str) {
+        let Some(folder) = std::env::var_os("OSAKARUKAN_SHOTS") else {
+            return;
+        };
+        unsafe {
+            let _ = UpdateWindow(self.main);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        save(self.main, &Path::new(&folder).join(name));
+    }
+}
+
+fn save(window: HWND, path: &Path) {
+    unsafe {
+        let mut place = RECT::default();
+        GetWindowRect(window, &mut place).unwrap();
+        let (width, height) = (place.right - place.left, place.bottom - place.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(dc, bitmap.into());
+        // 2は、画面に出ているとおりに描く指定（PW_RENDERFULLCONTENT）
+        assert!(PrintWindow(window, dc, PRINT_WINDOW_FLAGS(2)).as_bool());
+        SelectObject(dc, previous);
+        let header = BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: width,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        let mut info = BITMAPINFO {
+            bmiHeader: header,
+            ..Default::default()
+        };
+        let mut pixels = vec![0_u8; (width * height * 4) as usize];
+        let buffer = Some(pixels.as_mut_ptr().cast());
+        GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            buffer,
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        let mut file = b"BM".to_vec();
+        file.extend((54 + pixels.len() as u32).to_le_bytes());
+        file.extend([0; 4]);
+        file.extend(54_u32.to_le_bytes());
+        file.extend(40_u32.to_le_bytes());
+        file.extend(width.to_le_bytes());
+        file.extend(height.to_le_bytes());
+        file.extend(1_u16.to_le_bytes());
+        file.extend(32_u16.to_le_bytes());
+        file.extend([0; 24]);
+        file.extend(pixels);
+        std::fs::write(path, file).unwrap();
+    }
+}
+
+fn ask(client: &mut Client, request: Manage) -> Report {
+    client.manage(request, TIMEOUT).unwrap().unwrap()
+}
+
+fn status(client: &mut Client) -> Status {
+    match ask(client, Manage::State) {
+        Report::State(status) => status,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn learned(client: &mut Client) -> Vec<Learned> {
+    match ask(client, Manage::Learned { query: "".into() }) {
+        Report::Learned(page) => page.items,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn words(client: &mut Client) -> Vec<Word> {
+    match ask(client, Manage::Words { query: "".into() }) {
+        Report::Words(page) => page.items,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 文字を打ち、2番目の候補を選んで確定する。
+fn teach(client: &mut Client, keys: &str) {
+    let keys = keys.chars().map(String::from);
+    for key in keys.chain(["Space", "Space", "Enter"].map(String::from)) {
+        let reply = client.request(&Request::Press(key), TIMEOUT).unwrap();
+        assert!(reply.consumed);
+    }
+}
+
+#[test]
+#[ignore = "本物のモデルが必要"]
+fn settings_can_be_changed_from_the_window() {
+    // 利用者が使っている変換プロセスと、つながらないようにする
+    unsafe { std::env::set_var(TEST_NAME, format!("settings-{}", std::process::id())) };
+    let data = tempfile::tempdir().unwrap();
+    let server = Command::new(variable("OSAKARUKAN_BUILD").join("osakarukan-server.exe"))
+        .arg("--model")
+        .arg(variable("OSAKARUKAN_MODEL"))
+        .arg("--dict")
+        .arg(variable("OSAKARUKAN_DICT"))
+        .arg("--data")
+        .arg(data.path())
+        .spawn()
+        .unwrap();
+    let server = Process(server);
+    let mut client = wait("変換プロセスにつながらない", || {
+        Client::connect().ok()
+    });
+    let on = Request::Press("Zenkaku".into());
+    assert!(client.request(&on, TIMEOUT).unwrap().screen.on);
+    teach(&mut client, "kanji");
+    teach(&mut client, "kikai");
+    assert_eq!(learned(&mut client).len(), 2);
+
+    let window = Command::new(env!("CARGO_BIN_EXE_osakarukan-settings"))
+        .spawn()
+        .unwrap();
+    let process = window.id();
+    let _window = Process(window);
+    let main = wait("設定画面が出ない", || {
+        find(process, w!("osakarukan-settings"))
+    });
+    let screen = Screen { main, process };
+    wait("設定を読めない", || {
+        screen.is_enabled(101).then_some(())
+    });
+    assert_eq!(screen.send(100, TCM_GETITEMCOUNT, 0), 3);
+
+    // 全般：初期値と、切り替え
+    assert_eq!(screen.send(101, CB_GETCURSEL, 0), 0);
+    assert_eq!(screen.send(102, BM_GETCHECK, 0), 1);
+    assert_eq!(screen.send(103, BM_GETCHECK, 0), 1);
+    screen.save("general.bmp");
+    screen.click(102);
+    screen.click(103);
+    let now = status(&mut client).preferences;
+    assert!(!now.prediction && !now.learning);
+    screen.click(102);
+    screen.click(103);
+    // キー割り当ては、矢印キーで選ぶ
+    screen.send(101, WM_KEYDOWN, VK_DOWN.0.into());
+    let now = status(&mut client).preferences;
+    assert!(now.prediction && now.learning);
+    assert_eq!(now.style, "atok");
+    let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
+    assert_eq!(saved, "style=atok\nlearning=on\nprediction=on\n");
+
+    // 学習：検索、1件の無効化と解除、全削除
+    screen.send(100, TCM_SETCURFOCUS, 1);
+    assert_eq!(screen.rows(202), 2);
+    assert!(!screen.is_enabled(203) && !screen.is_enabled(204));
+    screen.write(201, "かん");
+    assert_eq!(screen.rows(202), 1);
+    screen.choose_first(202, 203);
+    screen.click(203);
+    let disabled = |client: &mut Client| -> Vec<bool> {
+        let list = learned(client);
+        let of = |reading| list.iter().find(|item| item.reading == reading);
+        ["かんじ", "きかい"].map(|r| of(r).unwrap().disabled).into()
+    };
+    assert_eq!(disabled(&mut client), [true, false]);
+    screen.write(201, "");
+    screen.save("learning.bmp");
+    screen.write(201, "かん");
+    screen.choose_first(202, 204);
+    screen.click(204);
+    assert_eq!(disabled(&mut client), [false, false]);
+    screen.click_and_answer(205, false);
+    assert_eq!(learned(&mut client).len(), 2);
+    assert!(data.path().join("learning.dat").exists());
+
+    // ユーザー辞書：登録、誤りの表示、削除。学習の全削除では消えない
+    screen.send(100, TCM_SETCURFOCUS, 2);
+    screen.click(306);
+    assert_eq!(screen.message(), "読みと表記を入力してください");
+    screen.write(303, "オオサカルカン");
+    screen.write(304, "osakarukan");
+    screen.write(305, "名前");
+    screen.click(306);
+    assert_eq!(screen.message(), "登録しました");
+    assert_eq!(words(&mut client)[0].reading, "おおさかるかん");
+    assert_eq!(screen.rows(302), 1);
+    screen.save("words.bmp");
+    screen.send(100, TCM_SETCURFOCUS, 1);
+    screen.click_and_answer(205, true);
+    assert!(learned(&mut client).is_empty());
+    assert!(!data.path().join("learning.dat").exists());
+    assert_eq!(words(&mut client).len(), 1);
+    screen.send(100, TCM_SETCURFOCUS, 2);
+    screen.choose_first(302, 307);
+    screen.click_and_answer(307, false);
+    assert_eq!(words(&mut client).len(), 1);
+    screen.click_and_answer(307, true);
+    assert!(words(&mut client).is_empty());
+
+    // 始め直しても設定が残る
+    drop(client);
+    drop(server);
+}

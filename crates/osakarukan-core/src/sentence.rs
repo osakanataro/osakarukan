@@ -1,0 +1,577 @@
+//! 文の変換：文節に分け、登録語と学習した語を文の中でも使う。
+
+use anyhow::Result;
+use karukan_engine::Dictionary;
+
+use crate::align::{Kind, Token, align, clauses};
+use crate::learning::{Clause, Learning};
+use crate::user_dictionary::UserDictionary;
+use crate::{Extra, Source};
+
+/// 文の中で置き換える語の、読みの最小の長さ。1文字では誤って当たりやすい。
+const MIN_CHARS: usize = 2;
+
+/// 単語の境目と終わりが合わなくても、登録語を優先する読みの長さ。
+const FORCED_CHARS: usize = 4;
+
+/// 1つの文節。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub reading: String,
+    pub surface: String,
+    pub source: Source,
+    /// 利用者が候補から選んだもの。
+    pub chosen: bool,
+    /// 助詞などを除いた語の読みと表記。
+    stem: Option<Clause>,
+}
+
+impl Segment {
+    /// かなや英数字のまま使う、1つの文節。`chosen`なら確定したときに学習する。
+    pub(crate) fn plain(reading: &str, surface: String, chosen: bool) -> Self {
+        Self {
+            stem: Some(Clause::new(reading, surface.as_str())),
+            reading: reading.to_string(),
+            surface,
+            source: Source::Kana,
+            chosen,
+        }
+    }
+
+    /// 助詞などの、語の後に続くかな。
+    fn tail(&self) -> &str {
+        self.stem
+            .as_ref()
+            .and_then(|stem| self.reading.strip_prefix(stem.reading.as_str()))
+            .unwrap_or_default()
+    }
+
+    /// 学習する形。「会議に」は「会議」として、「書いた」はそのまま覚える。
+    fn lesson(&self) -> Clause {
+        let whole = || Clause::new(self.reading.as_str(), self.surface.as_str());
+        let Some(stem) = &self.stem else {
+            return whole();
+        };
+        let long_enough = stem.reading.chars().count() >= MIN_CHARS;
+        if long_enough && follows_noun(self.tail(), &stem.surface) {
+            stem.clone()
+        } else {
+            whole()
+        }
+    }
+
+    /// `word`に助詞などを付けた表記。
+    fn with_tail(&self, words: Vec<String>) -> impl Iterator<Item = String> {
+        words.into_iter().map(|word| word + self.tail())
+    }
+}
+
+/// 名詞の後に続く形か。「来た」の「た」のような送りがなと区別する。
+fn follows_noun(tail: &str, noun: &str) -> bool {
+    const AFTER_NOUN: &[&str] = &[
+        "は",
+        "が",
+        "を",
+        "に",
+        "で",
+        "と",
+        "も",
+        "へ",
+        "の",
+        "や",
+        "から",
+        "まで",
+        "より",
+        "だ",
+        "な",
+        "さん",
+        "くん",
+        "ちゃん",
+        "さま",
+        "って",
+    ];
+    let mut tail = tail.trim_end_matches(|c: char| !c.is_alphanumeric());
+    if tail.is_empty() || AFTER_NOUN.iter().any(|word| tail.starts_with(word)) {
+        return true;
+    }
+    // 「確認した」「予約する」。「話した」「動かした」のような動詞は除く
+    tail = tail.get(.."す".len()).unwrap_or_default();
+    let ends_in_kana = noun.ends_with(|c| matches!(c, 'ぁ'..='ゖ'));
+    noun.chars().count() >= 2 && !ends_in_kana && matches!(tail, "す" | "し" | "さ")
+}
+
+/// 文の変換に使うもの。`llm`は、読みと左の文脈から最善の変換を返す。
+pub(crate) struct Sentences<'a> {
+    pub learning: Option<&'a Learning>,
+    pub user: Option<&'a UserDictionary>,
+    pub dictionary: Option<&'a Dictionary>,
+    pub llm: &'a dyn Fn(&str, &str) -> Result<String>,
+}
+
+impl Sentences<'_> {
+    /// 文を変換して文節に分ける。
+    pub fn convert(&self, reading: &str, context: &str) -> Result<Vec<Segment>> {
+        if reading.is_empty() {
+            return Ok(Vec::new());
+        }
+        // 読み全体が登録語か学習した語なら、それを1つの文節とする
+        if let Some((surface, source)) = first(&self.extra(reading)?) {
+            return Ok(vec![Segment {
+                stem: Some(Clause::new(reading, surface.as_str())),
+                reading: reading.to_string(),
+                surface,
+                source,
+                chosen: false,
+            }]);
+        }
+        let tokens = self.tokens(reading, context)?;
+        Ok(clauses_of(&tokens)
+            .into_iter()
+            .map(|c| segment(&c))
+            .collect())
+    }
+
+    /// 区切らずに1つの文節として変換する。長さを変えたときに使う。
+    pub fn convert_one(&self, reading: &str, context: &str) -> Result<Segment> {
+        let tokens = match first(&self.extra(reading)?) {
+            Some((surface, source)) => vec![(Token::word(reading, &surface), source)],
+            None => self.tokens(reading, context)?,
+        };
+        Ok(segment(&tokens))
+    }
+
+    /// 文節の候補に加える語。語と、助詞を除いた語の両方で探す。
+    pub fn extra_for(&self, segment: &Segment) -> Result<(Extra, Vec<String>)> {
+        let mut extra = self.extra(&segment.reading)?;
+        let mut dictionary = self.dictionary_words(&segment.reading);
+        if let Some(stem) = segment.stem.as_ref().filter(|_| !segment.tail().is_empty()) {
+            let more = self.extra(&stem.reading)?;
+            extra.learned.extend(segment.with_tail(more.learned));
+            extra.user.extend(segment.with_tail(more.user));
+            dictionary.extend(segment.with_tail(self.dictionary_words(&stem.reading)));
+        }
+        Ok((extra, dictionary))
+    }
+
+    fn dictionary_words(&self, reading: &str) -> Vec<String> {
+        self.dictionary
+            .and_then(|dictionary| dictionary.exact_match_search(reading))
+            .map(|hit| hit.candidates.iter().map(|c| c.surface.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn extra(&self, reading: &str) -> Result<Extra> {
+        Ok(Extra {
+            learned: match self.learning {
+                Some(learning) => learning.lookup(reading)?,
+                None => Vec::new(),
+            },
+            user: self
+                .user
+                .map(|user| user.lookup(reading))
+                .unwrap_or_default(),
+        })
+    }
+
+    /// LLMで変換して単語に分け、登録語と学習した語に置き換える。
+    fn tokens(&self, reading: &str, context: &str) -> Result<Vec<(Token, Source)>> {
+        let surface = (self.llm)(reading, context)?;
+        // 突き合わせられない変換は、全体を1語として扱う
+        let tokens = align(reading, &surface, self.dictionary)
+            .unwrap_or_else(|| vec![Token::word(reading, &surface)]);
+        let (starts, ends) = boundaries(&tokens);
+
+        let mut out: Vec<(Token, Source)> = Vec::new();
+        let mut at = 0;
+        while at < tokens.len() {
+            if starts[at] {
+                let aligned = self.aligned_word(&tokens[at..], &ends[at + 1..])?;
+                let rest: String = tokens[at..].iter().map(|t| t.reading.as_str()).collect();
+                let covered = aligned
+                    .as_ref()
+                    .map_or(0, |(_, word, _)| chars(&word.reading));
+                if let Some(word) = self.forced_word(&rest, covered) {
+                    // 登録語の終わりがLLMの区切りと合わないので、残りを変換し直す
+                    let left = rest[word.reading.len()..].to_string();
+                    out.push((word, Source::User));
+                    if !left.is_empty() {
+                        let before: String = out.iter().map(|(t, _)| t.surface.as_str()).collect();
+                        out.extend(self.tokens(&left, &format!("{context}{before}"))?);
+                    }
+                    return Ok(out);
+                }
+                if let Some((used, word, source)) = aligned {
+                    out.push((word, source));
+                    at += used;
+                    continue;
+                }
+            }
+            out.push((tokens[at].clone(), Source::Llm));
+            at += 1;
+        }
+        Ok(out)
+    }
+
+    /// 先頭から始まり、単語の境目で終わる、最も長い登録語か学習した語。
+    ///
+    /// LLMの選んだ語も登録か学習がされていれば、文脈の判断に任せて置き換えない。
+    fn aligned_word(
+        &self,
+        tokens: &[Token],
+        ends: &[bool],
+    ) -> Result<Option<(usize, Token, Source)>> {
+        for used in (1..=tokens.len()).rev().filter(|used| ends[used - 1]) {
+            let reading: String = tokens[..used].iter().map(|t| t.reading.as_str()).collect();
+            if chars(&reading) < MIN_CHARS {
+                continue;
+            }
+            let extra = self.extra(&reading)?;
+            let Some((surface, source)) = first(&extra) else {
+                continue;
+            };
+            let current: String = tokens[..used].iter().map(|t| t.surface.as_str()).collect();
+            if extra.learned.contains(&current) || extra.user.contains(&current) {
+                return Ok(Some((used, Token::word(&reading, &current), Source::Llm)));
+            }
+            return Ok(Some((used, Token::word(&reading, &surface), source)));
+        }
+        Ok(None)
+    }
+
+    /// `rest`の先頭にあり、`covered`文字より長い登録語。
+    fn forced_word(&self, rest: &str, covered: usize) -> Option<Token> {
+        self.user?
+            .prefixes_of(rest)
+            .into_iter()
+            .filter(|word| chars(&word.reading) >= FORCED_CHARS.max(covered + 1))
+            .max_by_key(|word| chars(&word.reading))
+            .map(|word| Token::word(&word.reading, &word.surface))
+    }
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn first(extra: &Extra) -> Option<(String, Source)> {
+    let learned = extra.learned.first().map(|s| (s.clone(), Source::Learned));
+    learned.or_else(|| extra.user.first().map(|s| (s.clone(), Source::User)))
+}
+
+/// 置き換える語が始まってよい位置と、終わってよい位置。語の端と文節の端。
+fn boundaries(tokens: &[Token]) -> (Vec<bool>, Vec<bool>) {
+    let mut starts = vec![false; tokens.len() + 1];
+    let mut ends = vec![false; tokens.len() + 1];
+    let mut at = 0;
+    for clause in clauses(tokens) {
+        starts[at] = true;
+        // 文末の句読点は語に含めない
+        let marks = clause
+            .iter()
+            .rev()
+            .take_while(|t| t.kind == Kind::Mark)
+            .count();
+        ends[at + clause.len() - marks] = true;
+        for (offset, token) in clause.iter().enumerate() {
+            if token.kind == Kind::Word {
+                starts[at + offset] = true;
+                ends[at + offset + 1] = true;
+            }
+        }
+        at += clause.len();
+    }
+    (starts, ends)
+}
+
+fn clauses_of(tokens: &[(Token, Source)]) -> Vec<Vec<(Token, Source)>> {
+    let plain: Vec<Token> = tokens.iter().map(|(token, _)| token.clone()).collect();
+    let mut rest = tokens.iter().cloned();
+    clauses(&plain)
+        .iter()
+        .map(|clause| rest.by_ref().take(clause.len()).collect())
+        .collect()
+}
+
+fn segment(tokens: &[(Token, Source)]) -> Segment {
+    let join = |tokens: &[(Token, Source)]| {
+        Clause::new(
+            tokens
+                .iter()
+                .map(|(t, _)| t.reading.as_str())
+                .collect::<String>(),
+            tokens
+                .iter()
+                .map(|(t, _)| t.surface.as_str())
+                .collect::<String>(),
+        )
+    };
+    let whole = join(tokens);
+    let stem = tokens
+        .iter()
+        .rposition(|(token, _)| token.kind == Kind::Word)
+        .map(|last| join(&tokens[..=last]));
+    let source = tokens
+        .iter()
+        .map(|(_, source)| *source)
+        .find(|source| *source != Source::Llm)
+        .unwrap_or(Source::Llm);
+    Segment {
+        reading: whole.reading,
+        surface: whole.surface,
+        source,
+        chosen: false,
+        stem,
+    }
+}
+
+/// 利用者が選んだ文節から、学習する語を取り出す。
+///
+/// LLMの変換をそのまま確定した文節は覚えない。覚えると、文脈に合わせて選ばれた語が、
+/// 別の文脈でも優先されてしまう。
+pub(crate) fn lessons(segments: &[Segment]) -> Vec<Clause> {
+    segments
+        .iter()
+        .filter(|s| s.chosen || s.source == Source::Learned)
+        .map(Segment::lesson)
+        .collect()
+}
+
+/// 学習した候補`surface`の、学習データでの形。助詞などを除いた形も含めて返す。
+pub(crate) fn learned_forms(segment: &Segment, surface: &str) -> Vec<Clause> {
+    let mut forms = vec![Clause::new(segment.reading.as_str(), surface)];
+    if let Some(stem) = &segment.stem
+        && let Some(word) = surface.strip_suffix(segment.tail())
+        && !segment.tail().is_empty()
+    {
+        forms.push(Clause::new(stem.reading.as_str(), word));
+    }
+    forms
+}
+
+/// 選んだ表記に置き換える。
+pub(crate) fn choose(
+    segment: &mut Segment,
+    surface: &str,
+    source: Source,
+    dictionary: Option<&Dictionary>,
+) {
+    let chosen = align(&segment.reading, surface, dictionary)
+        .unwrap_or_else(|| vec![Token::word(&segment.reading, surface)]);
+    let tokens: Vec<_> = chosen.into_iter().map(|token| (token, source)).collect();
+    // 登録語などで助詞が分かれば、LLMの変換から求めた語の範囲を引き継ぐ
+    let kept = segment.stem.as_ref().and_then(|stem| {
+        let word = surface.strip_suffix(segment.tail())?;
+        (!word.is_empty()).then(|| Clause::new(stem.reading.as_str(), word))
+    });
+    *segment = Segment {
+        chosen: true,
+        source,
+        ..self::segment(&tokens)
+    };
+    if kept.is_some() && segment.stem.is_some() {
+        segment.stem = kept;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::align::tests::dictionary;
+    use crate::learning::DEFAULT_LIMIT;
+    use crate::protect::default_protector;
+    use crate::user_dictionary::Word;
+    use tempfile::TempDir;
+
+    /// 決まった変換を返すLLMの代わりと、空の学習とユーザー辞書。
+    struct Fixture {
+        _dir: TempDir,
+        learning: Learning,
+        user: UserDictionary,
+        dictionary: Dictionary,
+        answers: Vec<(&'static str, &'static str)>,
+    }
+
+    impl Fixture {
+        fn new(answers: &[(&'static str, &'static str)]) -> Self {
+            let dir = TempDir::new().unwrap();
+            let words = [
+                ("さかもと", "坂本"),
+                ("れんらく", "連絡"),
+                ("かんじ", "感じ"),
+                ("かんじ", "漢字"),
+                ("かんじ", "幹事"),
+                ("かく", "書く"),
+                ("かんじゃ", "患者"),
+                ("みる", "診る"),
+                ("おおさか", "大阪"),
+                ("つくる", "作る"),
+                ("かい", "書い"),
+            ];
+            Self {
+                learning: Learning::open(&dir.path().join("l"), default_protector(), DEFAULT_LIMIT)
+                    .unwrap(),
+                user: UserDictionary::open(&dir.path().join("u")).unwrap(),
+                dictionary: dictionary(&words),
+                answers: answers.to_vec(),
+                _dir: dir,
+            }
+        }
+
+        fn learn(&mut self, reading: &str, surface: &str) {
+            self.learning
+                .record(&[Clause::new(reading, surface)], false)
+                .unwrap();
+        }
+
+        fn register(&mut self, reading: &str, surface: &str) {
+            self.user
+                .add(Word::new(reading, surface, "").unwrap())
+                .unwrap();
+        }
+
+        fn run<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> T {
+            let llm = |reading: &str, _: &str| {
+                let found = self.answers.iter().find(|(r, _)| *r == reading);
+                Ok(found.map_or(reading, |(_, s)| s).to_string())
+            };
+            run(&Sentences {
+                learning: Some(&self.learning),
+                user: Some(&self.user),
+                dictionary: Some(&self.dictionary),
+                llm: &llm,
+            })
+            .unwrap()
+        }
+
+        fn convert(&self, reading: &str) -> Vec<String> {
+            let segments = self.run(|s| s.convert(reading, ""));
+            segments.into_iter().map(|s| s.surface).collect()
+        }
+    }
+
+    const SAKAMOTO: (&str, &str) = ("さかもとさんにれんらくする", "坂本さんに連絡する");
+    const KANJI: (&str, &str) = ("かんじをかく", "漢字を書く");
+
+    #[test]
+    fn registered_word_is_used_inside_a_sentence() {
+        let mut f = Fixture::new(&[SAKAMOTO]);
+        assert_eq!(f.convert(SAKAMOTO.0), ["坂本さんに", "連絡する"]);
+        f.register("さかもと", "阪元");
+        assert_eq!(f.convert(SAKAMOTO.0), ["阪元さんに", "連絡する"]);
+    }
+
+    #[test]
+    fn learned_word_is_used_until_it_is_disabled() {
+        let mut f = Fixture::new(&[SAKAMOTO]);
+        f.learn("さかもと", "阪元");
+        assert_eq!(f.convert(SAKAMOTO.0)[0], "阪元さんに");
+        f.learning
+            .set_disabled(&Clause::new("さかもと", "阪元"), true)
+            .unwrap();
+        assert_eq!(f.convert(SAKAMOTO.0)[0], "坂本さんに");
+    }
+
+    #[test]
+    fn llm_decides_between_words_that_are_both_learned() {
+        let mut f = Fixture::new(&[KANJI]);
+        f.learn("かんじ", "感じ");
+        assert_eq!(f.convert(KANJI.0), ["感じを", "書く"]);
+        f.learn("かんじ", "漢字");
+        f.learn("かんじ", "感じ");
+        assert_eq!(f.convert(KANJI.0), ["漢字を", "書く"]);
+    }
+
+    #[test]
+    fn words_do_not_match_in_the_middle_of_another_word() {
+        let mut f = Fixture::new(&[("かんじゃをみる", "患者を診る")]);
+        f.register("かんじ", "漢字");
+        f.learn("かんじ", "幹事");
+        assert_eq!(f.convert("かんじゃをみる"), ["患者を", "診る"]);
+    }
+
+    #[test]
+    fn long_registered_word_wins_over_a_wrong_split() {
+        let mut f = Fixture::new(&[
+            ("おおさかるかんをつくる", "大阪るかんを作る"),
+            ("をつくる", "を作る"),
+        ]);
+        f.register("おおさかるかん", "osakarukan");
+        assert_eq!(
+            f.convert("おおさかるかんをつくる"),
+            ["osakarukanを", "作る"]
+        );
+    }
+
+    #[test]
+    fn unalignable_result_is_kept_as_one_clause() {
+        let f = Fixture::new(&[("あいう", "別物が")]);
+        assert_eq!(f.convert("あいう"), ["別物が"]);
+        assert!(f.convert("").is_empty());
+    }
+
+    #[test]
+    fn clause_candidates_keep_the_particle() {
+        let mut f = Fixture::new(&[KANJI]);
+        f.register("かんじ", "莞爾");
+        f.learn("かんじ", "漢字");
+        let segment = f.run(|s| s.convert(KANJI.0, "")).remove(0);
+        let (extra, words) = f.run(|s| s.extra_for(&segment));
+        assert_eq!(extra.learned, ["漢字を"]);
+        assert_eq!(extra.user, ["莞爾を"]);
+        assert_eq!(words, ["感じを", "漢字を", "幹事を"]);
+    }
+
+    #[test]
+    fn only_chosen_or_already_learned_clauses_are_learned() {
+        let f = Fixture::new(&[KANJI]);
+        let mut segments = f.run(|s| s.convert(KANJI.0, ""));
+        assert!(lessons(&segments).is_empty());
+        choose(
+            &mut segments[0],
+            "幹事を",
+            Source::Dictionary,
+            Some(&f.dictionary),
+        );
+        assert_eq!(lessons(&segments), [Clause::new("かんじ", "幹事")]);
+    }
+
+    #[test]
+    fn verbs_are_learned_with_their_endings() {
+        let f = Fixture::new(&[
+            ("かいた", "書いた"),
+            ("れんらくした", "連絡した"),
+            ("かんじを", "漢字を"),
+        ]);
+        let learned = |reading: &str, surface: &str| {
+            let mut segments = f.run(|s| s.convert(reading, ""));
+            choose(&mut segments[0], surface, Source::Llm, Some(&f.dictionary));
+            lessons(&segments)
+        };
+        assert_eq!(
+            learned("かいた", "書いた"),
+            [Clause::new("かいた", "書いた")]
+        );
+        // 「感じ」はかなで終わるが、助詞が続けば名詞として覚える
+        assert_eq!(
+            learned("かんじを", "感じを"),
+            [Clause::new("かんじ", "感じ")]
+        );
+        assert_eq!(
+            learned("れんらくした", "連絡した"),
+            [Clause::new("れんらく", "連絡")]
+        );
+    }
+
+    #[test]
+    fn learned_forms_cover_the_word_with_and_without_the_particle() {
+        let f = Fixture::new(&[KANJI]);
+        let segment = f.run(|s| s.convert(KANJI.0, "")).remove(0);
+        assert_eq!(
+            learned_forms(&segment, "感じを"),
+            [
+                Clause::new("かんじを", "感じを"),
+                Clause::new("かんじ", "感じ")
+            ]
+        );
+    }
+}

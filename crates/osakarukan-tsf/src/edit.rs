@@ -1,0 +1,350 @@
+//! アプリの文章の読み書き。TSFの決まりで、許可された間（編集セッション）だけ行える。
+
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use std::rc::Rc;
+
+use osakarukan_ipc::Reply;
+use windows::Win32::Foundation::{E_FAIL, POINT, RECT};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Variant::{
+    VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4, VT_UNKNOWN, VariantClear,
+};
+use windows::Win32::UI::TextServices::{
+    GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD,
+    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
+    ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope, TF_AE_NONE,
+    TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION,
+    TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
+    TF_SELECTIONSTYLE,
+};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::core::{Interface, Result, implement};
+
+use crate::local::Local;
+use crate::{Alive, guard};
+
+type Work = Box<dyn Fn(u32) -> Result<()>>;
+
+#[implement(ITfEditSession, Agile = false)]
+struct Session(Local<Work>, Alive);
+
+impl ITfEditSession_Impl for Session_Impl {
+    fn DoEditSession(&self, cookie: u32) -> Result<()> {
+        guard(|| (self.0)(cookie))
+    }
+}
+
+fn request(
+    context: &ITfContext,
+    client: u32,
+    flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    work: Work,
+) -> Result<()> {
+    let session: ITfEditSession = Session(Local::new(work), Alive::new()).into();
+    unsafe { context.RequestEditSession(client, &session, flags)?.ok() }
+}
+
+/// 文章を書き換える。すぐに反映できないアプリでは、できるようになったときに反映させる。
+fn write(
+    context: &ITfContext,
+    client: u32,
+    work: impl Fn(u32) -> Result<()> + 'static,
+) -> Result<()> {
+    let work = Rc::new(work);
+    let run = |flags| {
+        let work = work.clone();
+        let work = Box::new(move |cookie| work(cookie));
+        request(context, client, flags | TF_ES_READWRITE, work)
+    };
+    run(TF_ES_SYNC).or_else(|_| run(TF_ES_ASYNCDONTCARE))
+}
+
+/// 未確定の文字の範囲。
+pub type Composition = Rc<RefCell<Option<ITfComposition>>>;
+
+/// 文字に付ける印の番号。
+#[derive(Clone, Copy)]
+pub struct Marks {
+    pub plain: u32,
+    pub focused: u32,
+}
+
+/// 変換プロセスの返事をアプリの文章に反映し、候補を出す位置を`place`に伝える。
+pub fn update(
+    context: &ITfContext,
+    client: u32,
+    composition: &Composition,
+    sink: &ITfCompositionSink,
+    marks: Marks,
+    reply: &Rc<Reply>,
+    place: impl Fn(RECT) + 'static,
+) -> Result<()> {
+    let editor = Editor {
+        context: context.clone(),
+        composition: composition.clone(),
+        sink: sink.clone(),
+        marks,
+    };
+    let shown = reply.clone();
+    write(context, client, move |cookie| editor.apply(cookie, &shown))?;
+    if reply.screen.candidates.is_empty() {
+        return Ok(());
+    }
+    // 文字の配置が決まってから位置を尋ねるように、別の編集セッションにする
+    let (target, composition) = (context.clone(), composition.clone());
+    let start = focused_start(reply);
+    let find = move |cookie| {
+        place(position(&target, cookie, &composition, start).unwrap_or_else(pointer));
+        Ok(())
+    };
+    request(
+        context,
+        client,
+        TF_ES_ASYNCDONTCARE | TF_ES_READ,
+        Box::new(find),
+    )
+}
+
+/// 未確定の状態を、文字をそのまま残して終える。
+pub fn finish(client: u32, composition: ITfComposition) -> Result<()> {
+    let context = unsafe { composition.GetRange()?.GetContext()? };
+    let target = context.clone();
+    let work = move |cookie| unsafe {
+        let marks = target.GetProperty(&GUID_PROP_ATTRIBUTE)?;
+        let _ = marks.Clear(cookie, &composition.GetRange()?);
+        composition.EndComposition(cookie)
+    };
+    write(&context, client, work)
+}
+
+/// 選んでいる文節の始まり（UTF-16での位置）。
+fn focused_start(reply: &Reply) -> i32 {
+    let parts = reply.screen.parts.iter();
+    if !reply.screen.parts.iter().any(|part| part.focused) {
+        return 0;
+    }
+    parts
+        .take_while(|part| !part.focused)
+        .map(|part| part.text.encode_utf16().count() as i32)
+        .sum()
+}
+
+fn position(
+    context: &ITfContext,
+    cookie: u32,
+    composition: &Composition,
+    start: i32,
+) -> Option<RECT> {
+    let composition = composition.borrow().clone()?;
+    unsafe {
+        let whole = composition.GetRange().ok()?;
+        let range = part_of(&whole, cookie, start, start + 1).ok()?;
+        let view = context.GetActiveView().ok()?;
+        let (mut place, mut is_clipped) = (RECT::default(), false.into());
+        view.GetTextExt(cookie, &range, &mut place, &mut is_clipped)
+            .ok()?;
+        (place != RECT::default()).then_some(place)
+    }
+}
+
+/// 文字の位置が分からないときの代わり。
+fn pointer() -> RECT {
+    let mut point = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut point) };
+    RECT {
+        left: point.x,
+        top: point.y,
+        right: point.x,
+        bottom: point.y + 20,
+    }
+}
+
+/// `whole`の`start`から`end`まで（UTF-16での位置）の範囲。
+fn part_of(whole: &ITfRange, cookie: u32, start: i32, end: i32) -> Result<ITfRange> {
+    unsafe {
+        let range = whole.Clone()?;
+        range.Collapse(cookie, TF_ANCHOR_START)?;
+        let mut moved = 0;
+        range.ShiftEnd(cookie, end, &mut moved, std::ptr::null())?;
+        range.ShiftStart(cookie, start, &mut moved, std::ptr::null())?;
+        Ok(range)
+    }
+}
+
+struct Editor {
+    context: ITfContext,
+    composition: Composition,
+    sink: ITfCompositionSink,
+    marks: Marks,
+}
+
+impl Editor {
+    fn apply(&self, cookie: u32, reply: &Reply) -> Result<()> {
+        if !reply.commit.is_empty() {
+            let range = self.write(cookie, &reply.commit)?;
+            unsafe {
+                self.context
+                    .GetProperty(&GUID_PROP_ATTRIBUTE)?
+                    .Clear(cookie, &range)?;
+                range.Collapse(cookie, TF_ANCHOR_END)?;
+            }
+            self.select(cookie, range)?;
+            self.finish(cookie)?;
+        }
+        let text: String = reply.screen.parts.iter().map(|p| p.text.as_str()).collect();
+        if text.is_empty() {
+            if self.composition.borrow().is_some() {
+                self.write(cookie, "")?;
+                self.finish(cookie)?;
+            }
+            return Ok(());
+        }
+
+        let range = self.write(cookie, &text)?;
+        let property = unsafe { self.context.GetProperty(&GUID_PROP_ATTRIBUTE)? };
+        let mut start = 0;
+        for part in &reply.screen.parts {
+            let end = start + part.text.encode_utf16().count() as i32;
+            let mark = if part.focused {
+                self.marks.focused
+            } else {
+                self.marks.plain
+            };
+            let place = part_of(&range, cookie, start, end)?;
+            unsafe { property.SetValue(cookie, &place, &number(mark as i32))? };
+            start = end;
+        }
+        let cursor = text
+            .chars()
+            .take(reply.screen.cursor)
+            .map(char::len_utf16)
+            .sum::<usize>() as i32;
+        self.select(cookie, part_of(&range, cookie, cursor, cursor)?)
+    }
+
+    /// 未確定の範囲の文字を置き換える。範囲がなければ、カーソルの位置に作る。
+    fn write(&self, cookie: u32, text: &str) -> Result<ITfRange> {
+        let current = self.composition.borrow().clone();
+        let composition = match current {
+            Some(composition) => composition,
+            None => {
+                let new = self.start(cookie)?;
+                *self.composition.borrow_mut() = Some(new.clone());
+                new
+            }
+        };
+        let text: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let range = composition.GetRange()?;
+            range.SetText(cookie, 0, &text)?;
+            Ok(range)
+        }
+    }
+
+    fn start(&self, cookie: u32) -> Result<ITfComposition> {
+        unsafe {
+            let insert: ITfInsertAtSelection = self.context.cast()?;
+            let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
+            let context: ITfContextComposition = self.context.cast()?;
+            context.StartComposition(cookie, &range, &self.sink)
+        }
+    }
+
+    fn finish(&self, cookie: u32) -> Result<()> {
+        // 先に外しておき、自分で終えたことを`OnCompositionTerminated`で区別できるようにする
+        let composition = self.composition.borrow_mut().take();
+        match composition {
+            Some(composition) => unsafe { composition.EndComposition(cookie) },
+            None => Ok(()),
+        }
+    }
+
+    fn select(&self, cookie: u32, range: ITfRange) -> Result<()> {
+        let mut selection = TF_SELECTION {
+            range: ManuallyDrop::new(Some(range)),
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_NONE,
+                fInterimChar: false.into(),
+            },
+        };
+        let result = unsafe {
+            self.context
+                .SetSelection(cookie, std::slice::from_ref(&selection))
+        };
+        unsafe { ManuallyDrop::drop(&mut selection.range) };
+        result
+    }
+}
+
+/// 整数のVARIANT。
+pub fn number(value: i32) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_I4,
+                Anonymous: VARIANT_0_0_0 { lVal: value },
+                ..Default::default()
+            }),
+        },
+    }
+}
+
+/// VARIANTの整数。整数でなければ0。
+pub fn number_of(value: &VARIANT) -> i32 {
+    unsafe {
+        let inner = &value.Anonymous.Anonymous;
+        if inner.vt == VT_I4 {
+            inner.Anonymous.lVal
+        } else {
+            0
+        }
+    }
+}
+
+/// カーソルの位置が、パスワードや暗証番号の欄か。調べられなければ`false`。
+pub fn is_password(context: &ITfContext, client: u32) -> bool {
+    let found = Rc::new(RefCell::new(false));
+    let (result, target) = (found.clone(), context.clone());
+    let work = move |cookie| {
+        *result.borrow_mut() = scopes(&target, cookie)?
+            .iter()
+            .any(|scope| [IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN].contains(scope));
+        Ok(())
+    };
+    let done = request(context, client, TF_ES_SYNC | TF_ES_READ, Box::new(work));
+    done.is_ok() && *found.borrow()
+}
+
+fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {
+    unsafe {
+        let mut selection = [TF_SELECTION::default()];
+        let mut count = 0;
+        context.GetSelection(cookie, TF_DEFAULT_SELECTION, &mut selection, &mut count)?;
+        let [selection] = selection;
+        let range = ManuallyDrop::into_inner(selection.range).ok_or(E_FAIL)?;
+        let mut value = context
+            .GetAppProperty(&GUID_PROP_INPUTSCOPE)?
+            .GetValue(cookie, &range)?;
+        let inner = &value.Anonymous.Anonymous;
+        let scope = if inner.vt == VT_UNKNOWN {
+            (*inner.Anonymous.punkVal).clone()
+        } else {
+            None
+        };
+        let _ = VariantClear(&mut value);
+        let Some(scope) = scope else {
+            return Ok(Vec::new());
+        };
+        let (mut list, mut count) = (std::ptr::null_mut(), 0);
+        scope
+            .cast::<ITfInputScope>()?
+            .GetInputScopes(&mut list, &mut count)?;
+        if list.is_null() {
+            return Ok(Vec::new());
+        }
+        let found = std::slice::from_raw_parts(list, count as usize).to_vec();
+        CoTaskMemFree(Some(list.cast()));
+        Ok(found)
+    }
+}

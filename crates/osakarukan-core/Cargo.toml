@@ -1,0 +1,18 @@
+[package]
+name = "osakarukan-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "WindowsとAndroidで共通に使う変換エンジン"
+
+[dependencies]
+anyhow.workspace = true
+karukan-engine.workspace = true
+rusqlite = { version = "0.44.0", features = ["bundled", "serialize"] }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

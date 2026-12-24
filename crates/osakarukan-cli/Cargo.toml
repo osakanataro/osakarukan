@@ -1,0 +1,11 @@
+[package]
+name = "osakarukan-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "変換エンジンを試すためのコマンド"
+
+[dependencies]
+anyhow.workspace = true
+osakarukan-core.workspace = true

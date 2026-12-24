@@ -1,0 +1,472 @@
+//! DLLをPCに登録せずに読み込み、本物の変換プロセスとモデルで文字を入れる。
+//!
+//! 先に`cargo build --release`を行い、次の環境変数を指定して`--ignored`で動かす。
+//! - `OSAKARUKAN_BUILD`：DLLと変換プロセスがあるフォルダー
+//! - `OSAKARUKAN_MODEL`：モデル（`tokenizer.json`と同じフォルダーにあるもの）
+//! - `OSAKARUKAN_DICT`：辞書
+//! - `OSAKARUKAN_SHOT`：候補ウィンドウの画像（BMP）の保存先。なくてもよい
+
+#![cfg(windows)]
+
+mod stand_in;
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use osakarukan_ipc::pipe::{Client, TEST_NAME};
+use osakarukan_ipc::{Manage, Preferences};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+};
+use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IClassFactory,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
+use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+use windows::Win32::UI::TextServices::{
+    CLSID_TF_CategoryMgr, CLSID_TF_ThreadMgr, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, ITfCategoryMgr, ITfClientId,
+    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
+    ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgrEventSink, TF_ES_READ,
+    TF_ES_SYNC,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
+    PM_REMOVE, PeekMessageW,
+};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, Result, implement, s, w};
+
+const CLSID: GUID = GUID::from_u128(0x4da9ee93_cda2_401e_a2b5_ffb450ac8938);
+const PLAIN: GUID = GUID::from_u128(0xf6cdc89d_2fae_47b7_8359_2e9f1028be8d);
+const FOCUSED: GUID = GUID::from_u128(0x6576c92d_5eeb_4d70_a74f_411279ab1cb5);
+
+const ZENKAKU: u16 = 0xF3;
+const ENTER: u16 = 0x0D;
+const SPACE: u16 = 0x20;
+const ESCAPE: u16 = 0x1B;
+const DOWN: u16 = 0x28;
+
+struct Probe(Box<dyn Fn(u32)>);
+// SAFETY: このテストはTSFを1つのスレッドだけで使う
+unsafe impl Send for Probe {}
+unsafe impl Sync for Probe {}
+
+#[implement(ITfEditSession, Agile = false)]
+struct Read(Probe);
+
+impl ITfEditSession_Impl for Read_Impl {
+    fn DoEditSession(&self, cookie: u32) -> Result<()> {
+        (self.0.0)(cookie);
+        Ok(())
+    }
+}
+
+struct App {
+    manager: ITfThreadMgr,
+    client: u32,
+    context: ITfContext,
+    document: ITfDocumentMgr,
+    service: ITfTextInputProcessorEx,
+    slowest: std::cell::Cell<Duration>,
+}
+
+fn pump() {
+    let mut message = MSG::default();
+    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+        unsafe { DispatchMessageW(&message) };
+    }
+}
+
+fn number(value: i32) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_I4,
+                Anonymous: VARIANT_0_0_0 { lVal: value },
+                ..Default::default()
+            }),
+        },
+    }
+}
+
+impl App {
+    fn new(dll: &Path) -> Self {
+        unsafe {
+            let library = LoadLibraryW(&HSTRING::from(dll)).unwrap();
+            let entry = GetProcAddress(library, s!("DllGetClassObject")).unwrap();
+            type Entry =
+                unsafe extern "system" fn(*const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
+            let entry: Entry = std::mem::transmute(entry);
+            let mut factory = std::ptr::null_mut();
+            entry(&CLSID, &IClassFactory::IID, &mut factory).unwrap();
+            let factory = IClassFactory::from_raw(factory);
+            let service: ITfTextInputProcessorEx = factory.CreateInstance(None).unwrap();
+
+            let manager: ITfThreadMgr =
+                CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
+            let client = manager.Activate().unwrap();
+            let (document, context) = document(&manager, client);
+            manager.SetFocus(&document).unwrap();
+            // テキストサービスとしてのIDを渡す
+            let ids: ITfClientId = manager.cast().unwrap();
+            let service_client = ids.GetClientId(&CLSID).unwrap();
+            service
+                .ActivateEx(&stand_in::StandIn::of(&manager), service_client, 0)
+                .unwrap();
+            Self {
+                manager,
+                client,
+                context,
+                document,
+                service,
+                slowest: Default::default(),
+            }
+        }
+    }
+
+    /// 1つのキーを押す。IMEが処理したかを返す。
+    fn key(&self, key: u16) -> bool {
+        let sink: ITfKeyEventSink = self.service.cast().unwrap();
+        let started = Instant::now();
+        let (key, none) = (WPARAM(key.into()), LPARAM(0));
+        let is_used = unsafe {
+            sink.OnTestKeyDown(&self.context, key, none)
+                .unwrap()
+                .as_bool()
+                && sink.OnKeyDown(&self.context, key, none).unwrap().as_bool()
+        };
+        self.slowest.set(self.slowest.get().max(started.elapsed()));
+        pump();
+        is_used
+    }
+
+    fn type_keys(&self, keys: &str) {
+        for key in keys.to_uppercase().bytes() {
+            assert!(self.key(key.into()), "{}", key as char);
+            // 人が打つ速さに近づけ、先行変換が進む時間を作る
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
+
+    /// 文章の全体と、文字ごとの印。
+    fn read(&self) -> (String, Vec<GUID>) {
+        let found = Rc::new(std::cell::RefCell::new((String::new(), Vec::new())));
+        let (result, context) = (found.clone(), self.context.clone());
+        let work = move |cookie| unsafe {
+            let categories: ITfCategoryMgr =
+                CoCreateInstance(&CLSID_TF_CategoryMgr, None, CLSCTX_INPROC_SERVER).unwrap();
+            let property = context.GetProperty(&GUID_PROP_ATTRIBUTE).unwrap();
+            let range = context.GetStart(cookie).unwrap();
+            let mut text = Vec::new();
+            loop {
+                let (mut unit, mut length, mut moved) = ([0_u16; 1], 0, 0);
+                range
+                    .ShiftEnd(cookie, 1, &mut moved, std::ptr::null())
+                    .unwrap();
+                range.GetText(cookie, 0, &mut unit, &mut length).unwrap();
+                if length == 0 {
+                    break;
+                }
+                let value = property.GetValue(cookie, &range).unwrap();
+                let value = &value.Anonymous.Anonymous;
+                let mark = if value.vt == VT_I4 {
+                    categories.GetGUID(value.Anonymous.lVal as u32).unwrap()
+                } else {
+                    GUID::zeroed()
+                };
+                result.borrow_mut().1.push(mark);
+                text.push(unit[0]);
+                range
+                    .ShiftStart(cookie, 1, &mut moved, std::ptr::null())
+                    .unwrap();
+            }
+            result.borrow_mut().0 = String::from_utf16(&text).unwrap();
+        };
+        let session: ITfEditSession = Read(Probe(Box::new(work))).into();
+        unsafe {
+            self.context
+                .RequestEditSession(self.client, &session, TF_ES_SYNC | TF_ES_READ)
+                .unwrap()
+                .unwrap();
+        }
+        found.take()
+    }
+
+    fn text(&self) -> String {
+        self.read().0
+    }
+
+    fn is_open(&self) -> bool {
+        let compartments: ITfCompartmentMgr = self.manager.cast().unwrap();
+        unsafe {
+            let value = compartments
+                .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
+                .and_then(|compartment| compartment.GetValue())
+                .unwrap();
+            value.Anonymous.Anonymous.Anonymous.lVal != 0
+        }
+    }
+}
+
+fn document(manager: &ITfThreadMgr, client: u32) -> (ITfDocumentMgr, ITfContext) {
+    unsafe {
+        let document = manager.CreateDocumentMgr().unwrap();
+        let (mut context, mut cookie) = (None, 0);
+        document
+            .CreateContext(client, 0, None, &mut context, &mut cookie)
+            .unwrap();
+        let context = context.unwrap();
+        document.Push(&context).unwrap();
+        (document, context)
+    }
+}
+
+fn candidate_window() -> Option<HWND> {
+    let window = unsafe { FindWindowW(w!("osakarukan_candidates"), None) }.ok()?;
+    // 利用者が使っているIMEの候補ウィンドウと区別する
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    let is_ours = process == std::process::id();
+    (is_ours && unsafe { IsWindowVisible(window) }.as_bool()).then_some(window)
+}
+
+/// ウィンドウの見た目をBMPに保存する。
+fn save(window: HWND, path: &Path) {
+    unsafe {
+        let mut area = RECT::default();
+        GetWindowRect(window, &mut area).unwrap();
+        let (width, height) = (area.right - area.left, area.bottom - area.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        let previous = SelectObject(dc, bitmap.into());
+        assert!(PrintWindow(window, dc, PRINT_WINDOW_FLAGS(0)).as_bool());
+        SelectObject(dc, previous);
+        let header = BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: width,
+            biHeight: height,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        let mut info = BITMAPINFO {
+            bmiHeader: header,
+            ..Default::default()
+        };
+        let mut pixels = vec![0_u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        assert_eq!(lines, height);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+
+        let mut file = b"BM".to_vec();
+        for value in [
+            54 + pixels.len() as u32,
+            0,
+            54,
+            40,
+            width as u32,
+            height as u32,
+        ] {
+            file.extend(value.to_le_bytes());
+        }
+        file.extend([1, 0, 32, 0]);
+        file.extend([0; 24]);
+        file.extend(pixels);
+        std::fs::write(path, file).unwrap();
+    }
+}
+
+fn variable(name: &str) -> PathBuf {
+    std::env::var_os(name)
+        .unwrap_or_else(|| panic!("{name}がありません"))
+        .into()
+}
+
+/// 始めた変換プロセスを、テストが途中で失敗しても止める。
+struct Server(u32);
+
+impl Server {
+    /// DLLが始めた変換プロセスを待つ。
+    fn wait() -> Self {
+        let started = Instant::now();
+        loop {
+            if let Ok(client) = Client::connect() {
+                return Self(client.server_process().unwrap());
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let id = self.0.to_string();
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &id])
+            .output();
+    }
+}
+
+#[test]
+#[ignore = "本物のモデルが必要"]
+fn types_into_an_application_without_registration() {
+    // 利用者が使っている変換プロセスと、つながらないようにする
+    unsafe { std::env::set_var(TEST_NAME, format!("typing-{}", std::process::id())) };
+    assert!(
+        Client::connect().is_err(),
+        "変換プロセスがすでに動いています"
+    );
+    let folder = std::env::temp_dir().join(format!("osakarukan-typing-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("model")).unwrap();
+    let build = variable("OSAKARUKAN_BUILD");
+    for name in ["osakarukan.dll", "osakarukan-server.exe"] {
+        std::fs::copy(build.join(name), folder.join(name)).unwrap();
+    }
+    let model = variable("OSAKARUKAN_MODEL");
+    std::fs::copy(&model, folder.join("model/model.gguf")).unwrap();
+    let tokenizer = model.with_file_name("tokenizer.json");
+    std::fs::copy(tokenizer, folder.join("model/tokenizer.json")).unwrap();
+    std::fs::copy(variable("OSAKARUKAN_DICT"), folder.join("mozc.dict")).unwrap();
+    // 変換プロセスに引き継がれ、学習の保存先がテスト用のフォルダーになる
+    unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+    unsafe { SetKeyboardState(&[0; 256]).unwrap() };
+
+    let app = App::new(&folder.join("osakarukan.dll"));
+    let server = Server::wait();
+    // モデルを読み終えるまで待つ
+    std::thread::sleep(Duration::from_secs(3));
+
+    // オフの間は、文字のキーをアプリに渡す
+    assert!(!app.key(b'A'.into()));
+    assert!(app.key(ZENKAKU));
+    assert!(app.is_open());
+    // 1文字目は変換プロセスとの最初のやり取りを含むので、速さはここから測る
+    app.slowest.take();
+
+    app.type_keys("kyouhaiitenkidesu");
+    let (text, marks) = app.read();
+    assert_eq!(text, "きょうはいいてんきです");
+    assert!(marks.iter().all(|mark| *mark == PLAIN));
+    println!("打鍵の最長 {:?}", app.slowest.take());
+    assert!(app.key(SPACE));
+    println!("変換 {:?}", app.slowest.take());
+    let (text, marks) = app.read();
+    assert_eq!(text, "今日はいい天気です");
+    assert_eq!(marks[0], FOCUSED);
+    assert!(app.key(ENTER));
+    let (text, marks) = app.read();
+    assert_eq!(text, "今日はいい天気です");
+    assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
+    assert!(candidate_window().is_none());
+
+    // 候補から選ぶと学習し、次は先頭に印付きで出る
+    app.type_keys("kanji");
+    assert!(app.key(SPACE));
+    let first = app.text();
+    assert!(app.key(SPACE));
+    let window = candidate_window().expect("候補が見えない");
+    let chosen = app.text();
+    assert_ne!(first, chosen);
+    assert!(app.key(ENTER));
+    app.type_keys("kanji");
+    assert!(app.key(SPACE) && app.key(SPACE));
+    if let Some(path) = std::env::var_os("OSAKARUKAN_SHOT") {
+        save(window, Path::new(&path));
+    }
+    while app.key(ESCAPE) {}
+    assert_eq!(app.text(), chosen);
+    println!("候補 {:?}", app.slowest.take());
+
+    // 設定画面での変更が、つながっているアプリにすぐ効く
+    let set = |style: &str, learning| {
+        let preferences = Preferences {
+            style: style.into(),
+            learning,
+            prediction: true,
+        };
+        let request = Manage::Set(preferences);
+        let mut client = Client::connect().unwrap();
+        client
+            .manage(request, Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+    };
+    let convert = || {
+        app.type_keys("kanji");
+        assert!(app.key(SPACE));
+        let text = app.text();
+        while app.key(ESCAPE) {}
+        text
+    };
+    let word = |text: &str| text.replace("今日はいい天気です", "");
+    let (learned, plain) = (word(&chosen), word(&first));
+    assert_eq!(convert(), format!("{chosen}{learned}"));
+    set("ms-ime", false);
+    assert_eq!(convert(), format!("{chosen}{plain}"));
+    // 変換中の下矢印は、ATOK風では確定、MS-IME風では次の候補
+    set("atok", true);
+    app.type_keys("kanji");
+    assert!(app.key(SPACE) && app.key(DOWN));
+    assert!(app.read().1.iter().all(|mark| *mark == GUID::zeroed()));
+    let chosen = app.text();
+    set("ms-ime", true);
+
+    // 未確定のまま別の欄に移ると、見えていた文字が残り、移った先には持ち込まない
+    app.type_keys("ai");
+    let (other, other_context) = document(&app.manager, app.client);
+    // テストは画面の前面に出ないので、TSFからの通知の代わりに直接伝える
+    let focus: ITfThreadMgrEventSink = app.service.cast().unwrap();
+    unsafe { focus.OnSetFocus(&other, &app.document).unwrap() };
+    pump();
+    let left = app.read();
+    assert_eq!(left.0, format!("{chosen}あい"));
+    assert!(left.1.iter().all(|mark| *mark == GUID::zeroed()));
+    unsafe { focus.OnSetFocus(&app.document, &other).unwrap() };
+    app.type_keys("u");
+    assert_eq!(app.text(), format!("{chosen}あいう"));
+    assert!(app.key(ENTER));
+    drop(other_context);
+
+    // 入力が禁止された欄では、何もしない
+    let compartments: ITfCompartmentMgr = app.context.cast().unwrap();
+    let disabled = unsafe { compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED) };
+    let disabled = disabled.unwrap();
+    unsafe { disabled.SetValue(app.client, &number(1)).unwrap() };
+    assert!(!app.key(b'A'.into()));
+    unsafe { disabled.SetValue(app.client, &number(0)).unwrap() };
+
+    // 変換プロセスが落ちても、アプリは固まらず、文字も残る
+    app.type_keys("e");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(folder.join("osakarukan/learning.dat").exists());
+    drop(server);
+    std::thread::sleep(Duration::from_millis(300));
+    app.slowest.take();
+    assert!(!app.key(b'A'.into()));
+    println!("変換プロセスが落ちた後のキー {:?}", app.slowest.take());
+    assert_eq!(app.text(), format!("{chosen}あいうえ"));
+    assert!(!app.is_open());
+
+    unsafe { app.service.Deactivate().unwrap() };
+    unsafe { app.manager.Deactivate().unwrap() };
+    let _ = std::fs::remove_dir_all(&folder);
+}

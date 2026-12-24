@@ -1,0 +1,36 @@
+# MS-IME風。Microsoftのサポートページによる。そこに記載のない文節操作などは、
+# ATOKとMozcの「MS-IME風」の割り当てを参考にした。
+Off	TurnOn	Eisu Hiragana
+Empty Typing	ToggleAlphanumeric	Eisu
+Empty Typing	HiraganaMode	Hiragana
+Empty Typing	KatakanaMode	Shift+Hiragana
+Empty	CycleKana	Muhenkan
+Empty	ToggleAlphanumericWidth	Shift+Muhenkan
+Empty	InsertFullSpace	Ctrl+Shift+Space
+Typing Converting	CycleKanaForm	Muhenkan
+Typing Converting	ToFullAlphanumeric	Shift+Muhenkan
+Typing Converting	ToHalfAlphanumeric	Ctrl+t
+Typing	Commit	Ctrl+Enter
+Typing	Backspace	Shift+Backspace Ctrl+Backspace
+Typing	Clear	Shift+Escape Ctrl+z
+Typing	CursorLeft	Shift+Left Ctrl+s
+Typing	CursorRight	Shift+Right Ctrl+d
+Typing	CursorStart	Home Ctrl+a Ctrl+e
+Typing	CursorEnd	End Ctrl+f Ctrl+x
+Predicting	NextCandidate	Down
+Converting	NextCandidate	Henkan Down Ctrl+x
+Converting	PreviousCandidate	Shift+Space Shift+Henkan Ctrl+e
+Converting	NextPage	PageDown Shift+Down
+Converting	PreviousPage	PageUp Shift+Up
+Converting	PreviousClause	Left Ctrl+s
+Converting	NextClause	Right Ctrl+d
+Converting	FirstClause	Home Ctrl+a
+Converting	LastClause	End Ctrl+f
+Converting	Shorten	Shift+Left
+Converting	Lengthen	Shift+Right
+Converting	Commit	Ctrl+Enter
+Converting	Cancel	Shift+Escape Shift+Backspace Ctrl+Backspace Delete Ctrl+z
+Typing	NextCandidate	Down
+Typing	PreviousCandidate	Up Shift+Tab
+Empty Typing Predicting Converting	TogglePrivate	Ctrl+Shift+F10
+Converting	CommitToClause	Ctrl+Down Ctrl+n

@@ -1,0 +1,28 @@
+[package]
+name = "karukan-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+description = "Vendored from togatoga/karukan with network and learning code removed (see PROVENANCE.md)"
+publish = false
+
+[lib]
+name = "karukan_engine"
+path = "src/lib.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tracing = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+llama-cpp-2 = "=0.1.161"
+yada = "0.7"
+unicode-normalization = "0.1"
+# 既定のesaxx_fast（学習用のC++部品）はllama.cppとランタイムが衝突するので使わない
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
+
+[dev-dependencies]
+tempfile = "3"

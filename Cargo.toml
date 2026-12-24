@@ -1,0 +1,18 @@
+[workspace]
+members = ["crates/*", "third_party/karukan-engine"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+karukan-engine = { path = "third_party/karukan-engine" }
+osakarukan-core = { path = "crates/osakarukan-core" }
+
+[profile.release]
+lto = "thin"

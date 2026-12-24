@@ -1,0 +1,97 @@
+//! 変換プロセスとの接続。
+
+use std::os::windows::ffi::OsStrExt;
+use std::time::{Duration, Instant};
+
+use osakarukan_ipc::pipe::{Client, may_start_server};
+use osakarukan_ipc::{Reply, Request};
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::core::PCWSTR;
+
+use crate::module_path;
+
+/// 返事を待つ上限。この間、アプリの操作は止まる。
+const TIMEOUT: Duration = Duration::from_millis(1500);
+/// つながらなかったときに、次に試すまでの時間。打鍵のたびに待たせないため。
+const RETRY: Duration = Duration::from_millis(500);
+/// 変換プロセスを始め直すまでの時間。すぐ終わる場合に、何度も始めないため。
+const RESTART: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+pub struct Connection {
+    client: Option<Client>,
+    failed: Option<Instant>,
+    started: Option<Instant>,
+}
+
+impl Connection {
+    /// 依頼を送る。変換プロセスを使えなければ`None`。
+    pub fn request(&mut self, request: &Request) -> Option<Reply> {
+        self.connect();
+        let reply = self.client.as_mut()?.request(request, TIMEOUT).ok();
+        if reply.is_none() {
+            // 途中まで読んだ返事が残りうるので、つなぎ直す
+            self.client = None;
+            self.failed = Some(Instant::now());
+        }
+        reply
+    }
+
+    /// つながっていなければつなぐ。変換プロセスが動いていなければ始める。
+    pub fn connect(&mut self) {
+        let is_recent = |time: Option<Instant>, limit| time.is_some_and(|t| t.elapsed() < limit);
+        if self.client.is_some() || is_recent(self.failed, RETRY) {
+            return;
+        }
+        self.client = Client::connect().ok();
+        if self.client.is_some() {
+            return;
+        }
+        self.failed = Some(Instant::now());
+        if !is_recent(self.started, RESTART) && may_start_server() {
+            self.started = Some(Instant::now());
+            start_server();
+        }
+    }
+}
+
+/// DLLと同じフォルダーの変換プロセスを始める。
+fn start_server() {
+    let Some(path) = module_path() else { return };
+    let path = path.with_file_name("osakarukan-server.exe");
+    if !path.is_file() {
+        return;
+    }
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let folder = path.parent().map(|folder| wide(folder.as_os_str()));
+    let (Some(folder), program) = (folder, wide(path.as_os_str())) else {
+        return;
+    };
+    let startup = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut process = PROCESS_INFORMATION::default();
+    unsafe {
+        // アプリのハンドルは引き継がせない
+        let created = CreateProcessW(
+            PCWSTR(program.as_ptr()),
+            None,
+            None,
+            None,
+            false,
+            CREATE_NO_WINDOW,
+            None,
+            PCWSTR(folder.as_ptr()),
+            &startup,
+            &mut process,
+        );
+        if created.is_ok() {
+            let _ = CloseHandle(process.hThread);
+            let _ = CloseHandle(process.hProcess);
+        }
+    }
+}
