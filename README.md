@@ -59,6 +59,8 @@ android\gradlew.bat -p android :app:testDebugUnitTest
 
 osakarukanのために作ったプログラムは、[MIT License](LICENSE-MIT)または[Apache License 2.0](LICENSE-APACHE)で使える。どちらかを選べる。
 
+発行者はOSAKANA Network、責任者はOSAKANA TARO。
+
 次のものには、それぞれの条件が適用される。
 
 - 変換モデル（jinen-v2-xsmall）：CC BY-SA 4.0。リポジトリには含まない
