@@ -28,3 +28,21 @@ Visual Studio Build Tools（C++）、Rust、CMake、Ninja、LLVMが必要。環�
 - 試用：`osakarukan-cli --model <GGUFファイル> --dict <辞書> --learn <学習ファイル> --user <ユーザー辞書>`（`--bench`で速度を測定、`--keys ms-ime|atok|google`でキー操作を試す）
 
 GGUFファイルと同じフォルダーに`tokenizer.json`が必要。
+
+## ビルドとテスト（Android）
+
+Windowsで作る。JDK 21、Android SDK（API 37、Build-Tools 37.0.0）、NDK 28.2.13676358、Rustの`aarch64-linux-android`と`x86_64-linux-android`が必要。環境変数`JAVA_HOME`、`ANDROID_HOME`、`LIBCLANG_PATH`を設定しておく。
+
+`models`フォルダーに`model.gguf`、`tokenizer.json`、`mozc.dict`を置く。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android\build-engine.ps1
+android\gradlew.bat -p android :app:assembleDebug
+```
+
+テストは、PC用にビルドした変換エンジンで行う。`OSAKARUKAN_BUILD`には、`osakarukan_android.dll`のあるフォルダーを指定する。指定しなければ、エンジンを使うテストは省かれる。
+
+```powershell
+cargo build --release -p osakarukan-android
+android\gradlew.bat -p android :app:testDebugUnitTest
+```

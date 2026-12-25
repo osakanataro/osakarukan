@@ -9,6 +9,7 @@ description = "変換を行うプロセス"
 [dependencies]
 anyhow.workspace = true
 osakarukan-core.workspace = true
+osakarukan-host = { path = "../osakarukan-host" }
 osakarukan-ipc = { path = "../osakarukan-ipc" }
 
 [dev-dependencies]

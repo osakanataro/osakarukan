@@ -6,7 +6,7 @@ use anyhow::Result;
 use karukan_engine::KanaKanjiConverter;
 use karukan_engine::kanji::KanjiError;
 
-pub(crate) trait Llm {
+pub(crate) trait Llm: Send {
     /// よい順に`count`件まで返す。`deadline`に間に合わなければ`None`。
     fn convert(
         &self,

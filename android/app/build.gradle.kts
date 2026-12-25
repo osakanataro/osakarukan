@@ -1,0 +1,43 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "osakarukan.ime"
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        // 仮の名前。公開した後は変えられないので、公開前に決める
+        applicationId = "osakarukan.ime"
+        minSdk = 29
+        targetSdk = 37
+        versionCode = 1
+        versionName = "0.0.1"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    // リポジトリに含めないモデルと辞書：model.gguf、tokenizer.json、mozc.dict
+    sourceSets["main"].assets.directories.add("../../models")
+
+    androidResources {
+        // すでに小さく、圧縮しても縮まない
+        noCompress += listOf("gguf", "dict")
+    }
+
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all { test ->
+            // PC用にビルドした変換エンジンで試す。フォルダーを環境変数で指定する
+            val engine = providers.environmentVariable("OSAKARUKAN_BUILD").orNull
+            if (engine != null) test.systemProperty("java.library.path", engine)
+            test.maxHeapSize = "1g"
+        }
+    }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+}

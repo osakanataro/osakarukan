@@ -1,0 +1,80 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use osakarukan_core::Converter;
+use osakarukan_core::engine::Engine;
+use osakarukan_core::input::Input;
+use osakarukan_host::{Store, answer};
+use osakarukan_ipc::Request;
+
+/// Androidでは同時に入力できる場所が1つなので、入力の状態も1つ。
+const INPUT: u64 = 0;
+
+pub struct Session {
+    engine: Engine,
+    store: Store,
+    inputs: HashMap<u64, Input>,
+    /// 今の入力欄が、学習を望んでいない。
+    private: bool,
+}
+
+impl Session {
+    pub fn open(model: &Path, dictionary: &Path, folder: PathBuf, threads: u32) -> Result<Self> {
+        let mut converter = Converter::load(model, Some(dictionary))?;
+        converter.set_threads(threads);
+        let mut engine = Engine::new(converter);
+        let store = Store::open(folder, &mut engine);
+        let inputs = HashMap::from([(INPUT, Input::new(store.style())?)]);
+        Ok(Self {
+            engine,
+            store,
+            inputs,
+            private: false,
+        })
+    }
+
+    /// `Request`のJSONを受け取り、`Reply`か、設定の依頼なら`Answer`のJSONを返す。
+    pub fn request(&mut self, request: &str) -> Result<String> {
+        let reply = match serde_json::from_str(request)? {
+            Request::Manage(request) => {
+                let answer = self
+                    .store
+                    .answer(&mut self.engine, &mut self.inputs, request);
+                serde_json::to_string(&answer)
+            }
+            request => {
+                let input = self
+                    .inputs
+                    .get_mut(&INPUT)
+                    .context("入力の状態がありません")?;
+                serde_json::to_string(&answer(&mut self.engine, input, &request))
+            }
+        };
+        Ok(reply?)
+    }
+
+    pub fn set_private(&mut self, private: bool) {
+        // 利用者がキーで切り替えた状態は、入力欄の望みが変わったときだけ上書きする
+        if self.private != private {
+            self.private = private;
+            self.inputs
+                .values_mut()
+                .for_each(|input| input.set_private(private));
+        }
+    }
+
+    pub fn prepare(&mut self) {
+        for input in self.inputs.values() {
+            // 進めておけなくても、変換キーを押したときに変換する
+            let _ = input.prepare(&self.engine);
+        }
+    }
+
+    pub fn save(&mut self) {
+        if let Some(learning) = &mut self.engine.learning {
+            // 保存できなくても入力は続けられる。次の機会にもう一度試す
+            let _ = learning.save();
+        }
+    }
+}

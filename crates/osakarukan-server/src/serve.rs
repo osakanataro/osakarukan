@@ -5,14 +5,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
-use osakarukan_core::input::{Input, PAGE};
-use osakarukan_core::keymap::{Press, State};
-use osakarukan_core::{Converter, Source};
+use osakarukan_core::input::Input;
+use osakarukan_host::{Store, answer};
 use osakarukan_ipc::pipe::{Listener, is_trusted};
-use osakarukan_ipc::{Again, Answer, Item, Manage, Part, Reply, Request, Screen, read, write};
-
-use crate::manage::Store;
+use osakarukan_ipc::{Answer, Manage, Reply, Request, read, write};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -143,76 +141,5 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
-    }
-}
-
-fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Reply {
-    let mut reply = Reply::default();
-    match request {
-        Request::Test(key) => {
-            if let Ok(press) = Press::parse(key) {
-                reply.consumed = input.consumes(press);
-                if !reply.consumed {
-                    // アプリに渡るキーは`Press`では来ないので、ここで伝える
-                    let _ = input.press(engine, press);
-                }
-            }
-        }
-        Request::Press(key) => {
-            if let Ok(press) = Press::parse(key) {
-                match input.press(engine, press) {
-                    Ok(response) => {
-                        reply.consumed = response.consumed;
-                        reply.commit = response.commit;
-                        reply.again = response.reconvert.then_some(Again::Ask);
-                    }
-                    // 変換できなくても、打った文字は未確定のまま残す
-                    Err(_) => reply.consumed = true,
-                }
-            }
-        }
-        Request::Discard => input.discard(),
-        Request::Reconvert { selected, before } => {
-            if let Ok(Some(target)) = input.reconvert(engine, selected, before) {
-                reply.consumed = true;
-                reply.again = Some(Again::Replace {
-                    text: target.text,
-                    before: target.before,
-                });
-            }
-        }
-        // `receive`が分けるので、ここには来ない
-        Request::Manage(_) => {}
-    }
-    reply.screen = screen(input);
-    reply
-}
-
-fn screen(input: &Input) -> Screen {
-    let view = input.view();
-    let page = view.selected.unwrap_or(0) / PAGE;
-    Screen {
-        on: input.state() != State::Off,
-        parts: view
-            .parts
-            .into_iter()
-            .map(|part| Part {
-                text: part.text,
-                focused: part.focused,
-            })
-            .collect(),
-        cursor: view.cursor,
-        page: (page, view.candidates.len().div_ceil(PAGE)),
-        selected: view.selected.map(|index| index % PAGE),
-        candidates: view
-            .candidates
-            .into_iter()
-            .skip(page * PAGE)
-            .take(PAGE)
-            .map(|item| Item {
-                learned: item.source == Source::Learned,
-                text: item.surface,
-            })
-            .collect(),
     }
 }

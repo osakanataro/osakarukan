@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# build-engine.ps1が作る
+/app/src/main/jniLibs/

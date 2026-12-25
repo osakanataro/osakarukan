@@ -5,8 +5,6 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
-mod manage;
-#[cfg(windows)]
 mod serve;
 
 #[cfg(windows)]

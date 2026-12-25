@@ -1,0 +1,12 @@
+[package]
+name = "osakarukan-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "OSごとの層からの依頼を、変換エンジンで処理する共通部分"
+
+[dependencies]
+anyhow.workspace = true
+osakarukan-core.workspace = true
+osakarukan-ipc = { path = "../osakarukan-ipc" }

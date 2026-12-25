@@ -1,0 +1,179 @@
+package osakarukan.ime
+
+import android.text.Editable
+import android.text.Selection
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.widget.EditText
+import java.io.File
+import java.nio.file.Files as Paths
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** Androidの本物の入力欄と、PC用にビルドした本物の変換エンジンをつないで試す。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
+class ComposerTest {
+    private lateinit var editor: EditText
+    private lateinit var connection: InputConnection
+    private lateinit var composer: Composer
+    private var screen: Screen? = null
+
+    private val text: String
+        get() = editor.text.toString()
+
+    /** 未確定の範囲。なければ空。 */
+    private val composing: String
+        get() {
+            val start = BaseInputConnection.getComposingSpanStart(editor.text)
+            val end = BaseInputConnection.getComposingSpanEnd(editor.text)
+            return if (start < 0) "" else text.substring(start, end)
+        }
+
+    @Before
+    fun open() {
+        assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
+        val models = File("../../models").canonicalFile
+        // エンジンはテストの間ずっと1つなので、フォルダーも最初のものが使われる
+        val folder = Paths.createTempDirectory("osakarukan-android").toFile()
+        folder.deleteOnExit()
+        val dictionary = File(models, Files.DICTIONARY).path
+        assertTrue(Engine.open(File(models, Files.MODEL).path, dictionary, folder.path, 2))
+        manage(Protocol.CLEAR_LEARNING)
+        manage(Protocol.set(Preferences("ms-ime", learning = true, prediction = true)))
+
+        editor = EditText(RuntimeEnvironment.getApplication())
+        connection = editor.onCreateInputConnection(EditorInfo())
+        composer = Composer(Engine::request, { connection }) { screen = it }
+        composer.reset()
+        if (screen?.on != true) assertTrue(composer.press("Zenkaku"))
+    }
+
+    private fun manage(message: String) = Protocol.answer(Engine.request(message)!!).getOrThrow()
+
+    private fun type(keys: String) = keys.forEach { assertTrue(composer.press("$it")) }
+
+    @Test
+    fun typesConvertsAndCommits() {
+        type("kyouhaiitenkidesu")
+        assertEquals("きょうはいいてんきです", composing)
+        assertTrue(composer.press("Space"))
+        assertEquals("今日はいい天気です", composing)
+        assertTrue(composer.press("Enter"))
+        assertEquals("今日はいい天気です", text)
+        assertEquals("", composing)
+        // 何も入力していなければ、アプリのキーのまま
+        assertFalse(composer.press("Enter"))
+        assertFalse(composer.press("Left"))
+    }
+
+    @Test
+    fun cursorMovesInsideTheReading() {
+        connection.commitText("前", 1)
+        type("aiu")
+        assertTrue(composer.press("Left"))
+        assertEquals(3, Selection.getSelectionEnd(editor.text))
+        type("ka")
+        assertEquals("前あいかう", text)
+        assertEquals("あいかう", composing)
+        assertEquals(4, Selection.getSelectionEnd(editor.text))
+    }
+
+    @Test
+    fun escapeRemovesEverythingTyped() {
+        type("kanji")
+        repeat(2) { composer.press("Escape") }
+        assertEquals("", text)
+        assertFalse(composer.press("Escape"))
+    }
+
+    @Test
+    fun candidatesAreShownAndLearned() {
+        type("kanji")
+        composer.press("Space")
+        val first = composing
+        composer.press("Space")
+        val second = composing
+        assertNotEquals(first, second)
+        assertEquals(second, screen!!.candidates[screen!!.selected!!].text)
+        composer.press("Enter")
+        type("kanji")
+        composer.press("Space")
+        assertEquals(second, composing)
+    }
+
+    @Test
+    fun lastCommitAndSelectionAreReconverted() {
+        type("kikai")
+        composer.press("Space")
+        composer.press("Enter")
+        val word = text
+        assertTrue(composer.press("Henkan"))
+        assertEquals(word, text)
+        assertEquals(word, composing)
+        composer.press("Escape")
+        assertEquals(word, text)
+        assertEquals("", composing)
+
+        editor.text = Editable.Factory.getInstance().newEditable("今日はいい天気です")
+        connection.setSelection(5, 7)
+        assertTrue(composer.press("Henkan"))
+        assertEquals("天気", composing)
+        composer.press("Space")
+        composer.press("Enter")
+        assertTrue(text.startsWith("今日はいい") && text.endsWith("です"))
+        assertNotEquals("今日はいい天気です", text)
+
+        // 対象がなければ、何も変えずにキーをアプリに渡す
+        editor.setText("abc")
+        connection.setSelection(3, 3)
+        assertFalse(composer.press("Henkan"))
+        assertEquals("abc", text)
+    }
+
+    @Test
+    fun movingTheCursorAwayKeepsTheText() {
+        connection.commitText("前", 1)
+        type("ai")
+        // 未確定の範囲の中と、遅れて届いた古い通知では、何もしない
+        composer.selectionChanged(2, 2, 1, 3)
+        composer.selectionChanged(0, 0, -1, -1)
+        assertEquals("あい", composing)
+        connection.setSelection(0, 0)
+        composer.selectionChanged(0, 0, 1, 3)
+        assertEquals("前あい", text)
+        assertEquals("", composing)
+        type("u")
+        assertEquals("う前あい", text)
+    }
+
+    @Test
+    fun privateFieldsAreNotLearned() {
+        Engine.setPrivate(true)
+        type("kanji")
+        repeat(2) { composer.press("Space") }
+        composer.press("Enter")
+        Engine.setPrivate(false)
+        val learned = manage("{\"Manage\":{\"Learned\":{\"query\":\"\"}}}")
+        assertEquals(0, learned.getJSONObject("Learned").getInt("total"))
+    }
+
+    @Test
+    fun brokenEngineLeavesTheTextAndPassesKeys() {
+        type("ai")
+        val broken = Composer({ null }, { connection }) { screen = it }
+        assertFalse(broken.press("a"))
+        assertFalse(screen!!.on)
+        assertEquals("あい", text)
+    }
+}
