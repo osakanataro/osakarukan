@@ -130,6 +130,8 @@ powershell -ExecutionPolicy Bypass -File android\build-engine.ps1
 android\gradlew.bat -p android :app:assembleDebug
 ```
 
+ビルドしたPCのフォルダー名は、変換エンジンに残さない。残っていれば、途中で止まる。
+
 APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発者向けオプションでデバッグを有効にした端末には、次のコマンドで入れられる。
 
 ```powershell

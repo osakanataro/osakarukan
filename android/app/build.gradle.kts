@@ -13,7 +13,7 @@ android {
         applicationId = "net.osakana.osakarukan"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
+        versionCode = 4
         versionName = "0.0.2"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
