@@ -41,6 +41,7 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
             }
         }
         Request::Discard => input.discard(),
+        Request::Private(private) => input.set_private(*private),
         Request::Reconvert { selected, before } => {
             if let Ok(Some(target)) = input.reconvert(engine, selected, before) {
                 reply.consumed = true;

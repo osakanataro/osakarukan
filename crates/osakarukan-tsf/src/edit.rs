@@ -1,6 +1,6 @@
 //! アプリの文章の読み書き。TSFの決まりで、許可された間（編集セッション）だけ行える。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
@@ -12,11 +12,11 @@ use windows::Win32::System::Variant::{
 };
 use windows::Win32::UI::TextServices::{
     GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD,
-    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
-    ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope, TF_AE_NONE,
-    TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION,
-    TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
-    TF_SELECTIONSTYLE,
+    IS_PRIVATE, ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition,
+    ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope,
+    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
+    TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::{Interface, Result, implement};
@@ -373,18 +373,37 @@ pub fn number_of(value: &VARIANT) -> i32 {
     }
 }
 
-/// カーソルの位置が、パスワードや暗証番号の欄か。調べられなければ`false`。
-pub fn is_password(context: &ITfContext, client: u32) -> bool {
-    let found = Rc::new(RefCell::new(false));
+/// 入力欄の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Plain,
+    /// シークレットウィンドウなど、記録しないことを望んでいる欄。
+    Private,
+    /// パスワードや暗証番号の欄。
+    Password,
+}
+
+/// カーソルの位置にある欄の種類。アプリの文章を読めないときは`None`。
+pub fn field(context: &ITfContext, client: u32) -> Option<Field> {
+    let found = Rc::new(Cell::new(None));
     let (result, target) = (found.clone(), context.clone());
     let work = move |cookie| {
-        *result.borrow_mut() = scopes(&target, cookie)?
-            .iter()
-            .any(|scope| [IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN].contains(scope));
+        // 種類を知らせないアプリも多い
+        let scopes = scopes(&target, cookie).unwrap_or_default();
+        let has = |scope| scopes.contains(&scope);
+        result.set(Some(
+            if has(IS_PASSWORD) || has(IS_NUMERIC_PASSWORD) || has(IS_NUMERIC_PIN) {
+                Field::Password
+            } else if has(IS_PRIVATE) {
+                Field::Private
+            } else {
+                Field::Plain
+            },
+        ));
         Ok(())
     };
-    let done = request(context, client, TF_ES_SYNC | TF_ES_READ, Box::new(work));
-    done.is_ok() && *found.borrow()
+    let _ = request(context, client, TF_ES_SYNC | TF_ES_READ, Box::new(work));
+    found.get()
 }
 
 fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {

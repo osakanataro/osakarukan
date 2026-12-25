@@ -124,7 +124,10 @@ pub struct Input {
     mode: Mode,
     /// 大文字で始めた英単語を入力している。確定するまで続く。
     word: bool,
+    /// 利用者が、記録しない入力に切り替えている。
     private: bool,
+    /// 入力欄が、記録しないことを望んでいる。
+    private_field: bool,
     /// 入力位置より前の文。OSごとの層が、分かるときに設定する。
     context: String,
     letters: Vec<Letter>,
@@ -160,6 +163,7 @@ impl Input {
             mode: Mode::Hiragana,
             word: false,
             private: false,
+            private_field: false,
             context: String::new(),
             letters: Vec::new(),
             cursor: 0,
@@ -193,12 +197,12 @@ impl Input {
     }
 
     pub fn is_private(&self) -> bool {
-        self.private
+        self.private || self.private_field
     }
 
-    /// パスワード欄などで、学習に記録しないようにする。
+    /// 入力欄が記録しないことを望んでいるかを伝える。利用者による切り替えは、変えない。
     pub fn set_private(&mut self, private: bool) {
-        self.private = private;
+        self.private_field = private;
     }
 
     /// 入力位置より前の文を伝える。入力位置が変わるたびに呼ぶ。
@@ -681,7 +685,7 @@ impl Input {
             }
             State::Predicting => {
                 let prediction = self.predictions[self.selected].clone();
-                self.just_learned = engine.commit_prediction(&prediction, self.private)?;
+                self.just_learned = engine.commit_prediction(&prediction, self.is_private())?;
                 let text = prediction.surface;
                 self.remember(vec![Segment::plain(
                     &prediction.reading,
@@ -691,7 +695,7 @@ impl Input {
                 text
             }
             State::Converting => {
-                self.just_learned = engine.commit(&self.segments, self.private)?;
+                self.just_learned = engine.commit(&self.segments, self.is_private())?;
                 self.remember(self.segments.clone());
                 self.segments.iter().map(|s| s.surface.as_str()).collect()
             }
@@ -706,7 +710,7 @@ impl Input {
             return self.commit_all(engine);
         }
         let done: Vec<Segment> = self.segments.drain(..count).collect();
-        self.just_learned = engine.commit(&done, self.private)?;
+        self.just_learned = engine.commit(&done, self.is_private())?;
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();
         self.letters.drain(..length_of(&done));
         self.context.push_str(&text);
@@ -724,7 +728,7 @@ impl Input {
 
     /// 再変換のために、確定した文節を覚える。記録しない入力では覚えない。
     fn remember(&mut self, segments: Vec<Segment>) {
-        if self.private || segments.is_empty() {
+        if self.is_private() || segments.is_empty() {
             return;
         }
         if self.recent.len() == RECENT {

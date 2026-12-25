@@ -8,6 +8,7 @@
 
 #![cfg(windows)]
 
+mod field;
 mod sandbox;
 mod stand_in;
 
@@ -17,7 +18,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, TEST_NAME};
-use osakarukan_ipc::{Manage, Preferences};
+use osakarukan_ipc::{Manage, Preferences, Report};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
@@ -35,10 +36,11 @@ use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0
 use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_ThreadMgr, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, ITfCategoryMgr, ITfClientId,
-    ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
-    ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEx,
-    TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION, TF_TMAE_NOACTIVATETIP,
+    GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, IS_PASSWORD, IS_PRIVATE, IS_SEARCH,
+    ITfCategoryMgr, ITfClientId, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession,
+    ITfEditSession_Impl, ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr,
+    ITfThreadMgrEventSink, ITfThreadMgrEx, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
+    TF_TMAE_NOACTIVATETIP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
@@ -76,6 +78,9 @@ struct App {
     manager: ITfThreadMgr,
     client: u32,
     context: ITfContext,
+    /// テキストサービスから見える入力欄。種類を`scopes`で変えられる。
+    seen: ITfContext,
+    scopes: field::Scopes,
     document: ITfDocumentMgr,
     service: ITfTextInputProcessorEx,
     slowest: std::cell::Cell<Duration>,
@@ -129,9 +134,12 @@ impl App {
             service
                 .ActivateEx(&stand_in::StandIn::of(&manager), service_client, 0)
                 .unwrap();
+            let scopes = field::Scopes::default();
             Self {
                 manager,
                 client,
+                seen: field::Field::of(&context, &scopes),
+                scopes,
                 context,
                 document,
                 service,
@@ -146,10 +154,8 @@ impl App {
         let started = Instant::now();
         let (key, none) = (WPARAM(key.into()), LPARAM(0));
         let is_used = unsafe {
-            sink.OnTestKeyDown(&self.context, key, none)
-                .unwrap()
-                .as_bool()
-                && sink.OnKeyDown(&self.context, key, none).unwrap().as_bool()
+            sink.OnTestKeyDown(&self.seen, key, none).unwrap().as_bool()
+                && sink.OnKeyDown(&self.seen, key, none).unwrap().as_bool()
         };
         self.slowest.set(self.slowest.get().max(started.elapsed()));
         pump();
@@ -497,6 +503,8 @@ fn types_into_an_application_without_registration() {
     set("ms-ime", true);
     let chosen = reconverts(&app, &chosen);
 
+    let chosen = keeps_private_fields_out(&app, &chosen);
+
     // 未確定のまま別の欄に移ると、見えていた文字が残り、移った先には持ち込まない
     app.type_keys("ai");
     let (other, other_context) = document(&app.manager, app.client);
@@ -679,4 +687,46 @@ fn reconverts(app: &App, before: &str) -> String {
     let end = length(&replaced);
     app.choose(end, end);
     replaced
+}
+
+/// 記録しない欄での入力。`before`は今の文章で、終わった後の文章を返す。
+fn keeps_private_fields_out(app: &App, before: &str) -> String {
+    let learned = |query: &str| {
+        let mut client = Client::connect().unwrap();
+        let request = Manage::Learned {
+            query: query.into(),
+        };
+        let report = client.manage(request, Duration::from_secs(3)).unwrap();
+        let Ok(Report::Learned(page)) = report else {
+            panic!("学習の一覧を読めない");
+        };
+        page.total
+    };
+    // 候補から選んで確定する
+    let choose = |keys: &str| {
+        app.type_keys(keys);
+        assert!(app.key(SPACE) && app.key(SPACE) && app.key(ENTER));
+    };
+    assert_eq!(learned("こうえん"), 0);
+
+    // ChromeとEdgeは1つだけ、Firefoxはほかの種類の後に付けて知らせる
+    for scopes in [vec![IS_PRIVATE], vec![IS_SEARCH, IS_PRIVATE]] {
+        app.scopes.replace(scopes);
+        choose("kouen");
+        assert_eq!(learned("こうえん"), 0);
+    }
+    // パスワードの欄では何もしない
+    app.scopes.replace(vec![IS_PASSWORD, IS_PRIVATE]);
+    let text = app.text();
+    assert!(!app.key(b'A'.into()));
+    assert_eq!(app.text(), text);
+    // 普通の欄に戻ると、また記録する
+    app.scopes.replace(vec![IS_SEARCH]);
+    choose("kouen");
+    assert_eq!(learned("こうえん"), 1);
+    app.scopes.take();
+
+    let after = app.text();
+    assert!(after.starts_with(before));
+    after
 }

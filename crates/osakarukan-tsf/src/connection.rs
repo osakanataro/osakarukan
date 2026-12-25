@@ -25,12 +25,30 @@ pub struct Connection {
     client: Option<Client>,
     failed: Option<Instant>,
     started: Option<Instant>,
+    /// 今の入力欄が、学習に記録しないことを望んでいるか。
+    private: bool,
+    /// `private`のうち、変換プロセスに伝えたもの。つないだ直後は`false`とみなされる。
+    told: bool,
 }
 
 impl Connection {
     /// 依頼を送る。変換プロセスを使えなければ`None`。
     pub fn request(&mut self, request: &Request) -> Option<Reply> {
         self.connect();
+        if self.told != self.private {
+            // 伝えられなければ、記録されないように、このキーも送らない
+            self.send(&Request::Private(self.private))?;
+            self.told = self.private;
+        }
+        self.send(request)
+    }
+
+    /// 入力欄が記録しないことを望んでいるかを覚え、次の依頼の前に伝える。
+    pub fn set_private(&mut self, private: bool) {
+        self.private = private;
+    }
+
+    fn send(&mut self, request: &Request) -> Option<Reply> {
         let reply = self.client.as_mut()?.request(request, TIMEOUT).ok();
         if reply.is_none() {
             // 途中まで読んだ返事が残りうるので、つなぎ直す
@@ -47,6 +65,7 @@ impl Connection {
             return;
         }
         self.client = Client::connect().ok();
+        self.told = false;
         if self.client.is_some() {
             return;
         }

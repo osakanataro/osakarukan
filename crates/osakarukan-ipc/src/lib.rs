@@ -27,6 +27,8 @@ pub enum Request {
     },
     /// 未確定の文字を捨てる。
     Discard,
+    /// 今の入力欄が、学習に記録しないことを望んでいるか。変わったときに送る。
+    Private(bool),
     /// アプリの文字をもう一度変換する。`Again::Ask`への答え。
     Reconvert {
         /// 選んでいる文字。なければ空。
@@ -212,6 +214,7 @@ mod tests {
             Request::Test("Ctrl+a".into()),
             Request::Press("あ".into()),
             Request::Discard,
+            Request::Private(true),
         ];
         let mut bytes = Vec::new();
         for request in &requests {

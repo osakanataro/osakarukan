@@ -19,7 +19,7 @@ use windows::Win32::UI::TextServices::{
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use crate::connection::Connection;
-use crate::edit::{self, Composition, Marks};
+use crate::edit::{self, Composition, Field, Marks};
 use crate::local::Local;
 use crate::window::Window;
 use crate::{Alive, attribute, guard, keys};
@@ -87,7 +87,7 @@ impl State {
         self.connection.borrow_mut().request(request)
     }
 
-    /// このアプリの、この位置で日本語を入力してよいか。
+    /// このアプリの、この位置で日本語を入力してよいか。記録してよいかも、ここで調べる。
     fn is_allowed(&self, context: &ITfContext, client: u32) -> bool {
         if self.composition.borrow().is_some() {
             return true;
@@ -103,7 +103,16 @@ impl State {
         ]
         .into_iter()
         .any(|id| is_set(id).unwrap_or(false));
-        !is_disabled && !edit::is_password(context, client)
+        if is_disabled {
+            return false;
+        }
+        // 調べられなければ、前に分かったことを変えない
+        let field = edit::field(context, client);
+        if let Some(field) = field {
+            let is_private = field != Field::Plain;
+            self.connection.borrow_mut().set_private(is_private);
+        }
+        field != Some(Field::Password)
     }
 
     fn test(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {

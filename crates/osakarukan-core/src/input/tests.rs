@@ -697,3 +697,21 @@ fn physical_keys_are_corrected_only_when_turned_on() {
     keyboard.press("Space Space");
     assert!(surfaces(&keyboard).contains(&meeting));
 }
+
+#[test]
+fn private_fields_and_the_switch_do_not_cancel_each_other() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 記録しない欄では、切り替えのキーを押しても記録しない
+    k.input.set_private(true);
+    k.press("Ctrl+Shift+F10 Ctrl+Shift+F10");
+    k.press("'kanji Space Space Enter");
+    assert!(k.learned().is_empty());
+    // 利用者が切り替えていれば、普通の欄に移っても記録しない
+    k.press("Ctrl+Shift+F10");
+    k.input.set_private(false);
+    k.press("'kanji Space Space Enter");
+    assert!(k.learned().is_empty());
+    k.press("Ctrl+Shift+F10");
+    k.press("'kanji Space Space Enter");
+    assert_eq!(k.learned().len(), 1);
+}
