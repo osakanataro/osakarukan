@@ -51,10 +51,6 @@ ja.FinishedLabel=osakarukanのインストールが終わりました。%n%nWin+
   #define Stop "; BeforeInstall: StopServer"
 #endif
 Source: "{#Stage}\osakarukan-server.exe"; DestDir: "{app}"; Flags: {#Other}{#Stop}
-Source: "{#Stage}\msvcp140.dll"; DestDir: "{app}"; Flags: {#Other}
-Source: "{#Stage}\vcomp140.dll"; DestDir: "{app}"; Flags: {#Other}
-Source: "{#Stage}\vcruntime140.dll"; DestDir: "{app}"; Flags: {#Other}
-Source: "{#Stage}\vcruntime140_1.dll"; DestDir: "{app}"; Flags: {#Other}
 Source: "{#Stage}\mozc.dict"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\model\*"; DestDir: "{app}\model"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\osakarukan-settings.exe"; DestDir: "{app}"; Flags: {#Other}
@@ -62,6 +58,13 @@ Source: "{#Stage}\licenses.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\osakarukan.dll"; DestDir: "{app}"; Flags: {#Dll}
 
 #ifndef Inspect
+; 前はVisual C++のランタイムを同梱していた
+[InstallDelete]
+Type: files; Name: "{app}\msvcp140.dll"
+Type: files; Name: "{app}\vcomp140.dll"
+Type: files; Name: "{app}\vcruntime140.dll"
+Type: files; Name: "{app}\vcruntime140_1.dll"
+
 ; 手作業で入れた版があったときは、フォルダーがアンインストールの対象にならない
 [UninstallDelete]
 Type: dirifempty; Name: "{app}\model"
@@ -69,14 +72,62 @@ Type: dirifempty; Name: "{app}"
 
 [Icons]
 Name: "{commonprograms}\osakarukan の設定"; Filename: "{app}\osakarukan-settings.exe"
+#endif
+
+#ifndef RuntimeKey
+  #define RuntimeKey "SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+#endif
 
 [Code]
+const
+  RuntimePage = 'https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist';
+
+// ビルドに使った版以上の、Visual C++のランタイム（x64）が入っているか
+function HasRuntime: Boolean;
+var
+  Installed, Major, Minor: Cardinal;
+begin
+  Result := RegQueryDWordValue(HKLM64, '{#RuntimeKey}', 'Installed', Installed) and (Installed = 1)
+    and RegQueryDWordValue(HKLM64, '{#RuntimeKey}', 'Major', Major)
+    and RegQueryDWordValue(HKLM64, '{#RuntimeKey}', 'Minor', Minor)
+    and ((Major > 14) or ((Major = 14) and (Minor >= {#RuntimeMinor})));
+end;
+
+function InitializeSetup: Boolean;
+var
+  Code: Integer;
+begin
+  Result := HasRuntime;
+  if Result then
+    Exit;
+  if SuppressibleMsgBox('osakarukanを使うには、Microsoft Visual C++ 再頒布可能パッケージ（X64、14.{#RuntimeMinor}以上）が必要です。このPCには入っていないか、古い版です。' + #13#10#13#10
+      + 'Microsoftの配布ページを開きますか？「X64」の欄からダウンロードして、入れてください。',
+      mbConfirmation, MB_YESNO, IDNO) <> IDYES then
+    Exit;
+  if not ShellExecAsOriginalUser('open', RuntimePage, '', '', SW_SHOWNORMAL, ewNoWait, Code) then
+    SuppressibleMsgBox('ページを開けませんでした。ブラウザーで次のページを開いてください。' + #13#10#13#10 + RuntimePage, mbError, MB_OK, IDOK);
+  while not Result do
+  begin
+    if SuppressibleMsgBox('Visual C++ 再頒布可能パッケージを入れ終わったら、「再試行」を押してください。', mbInformation, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      Exit;
+    Result := HasRuntime;
+  end;
+end;
+
+#ifndef Inspect
 // 変換プロセスは、次にキーを打ったときにDLLが起動し直す
 procedure StopServer;
 var
   Code: Integer;
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM osakarukan-server.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// ランタイムを同梱していた版のファイルを消す前に、変換プロセスを止める
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  if Step = ssInstall then
+    StopServer;
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

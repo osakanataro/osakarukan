@@ -31,7 +31,7 @@ Visual Studio Build Tools（C++）、Rust、CMake、Ninja、LLVMが必要。環�
 
 GGUFファイルと同じフォルダーに`tokenizer.json`が必要。
 
-インストーラーは、Inno Setup 7を入れ、`models`フォルダーに`model.gguf`、`tokenizer.json`、`mozc.dict`を置いて作る。`-Inspect`を付けると、登録をせず中身だけを取り出す検査用の版になる。
+インストーラーは、Inno Setup 7を入れ、`models`フォルダーに`model.gguf`、`tokenizer.json`、`mozc.dict`を置いて作る。`-Inspect`を付けると、登録をせず中身だけを取り出す検査用の版になる。 Visual C++のランタイムは同梱しない。入っていないPCでは、インストーラーがMicrosoftの配布ページを開く。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build.ps1
