@@ -4,27 +4,71 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** 画面の下に横に並べる候補。 */
-@SuppressLint("ViewConstructor")
-internal class CandidateBar(context: Context, private val choose: (Int) -> Unit) :
-    HorizontalScrollView(context) {
-
-    private val row = LinearLayout(context)
-    private val isDark = resources.configuration.uiMode and
+/** 候補の部品の作り方。横の帯と縦の一覧で共通。 */
+internal class CandidateStyle(private val context: Context) {
+    private val isDark = context.resources.configuration.uiMode and
         Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     private val textColor = if (isDark) Color.WHITE else Color.rgb(0x20, 0x20, 0x20)
     private val noteColor = if (isDark) Color.LTGRAY else Color.DKGRAY
     private val selectedColor =
         if (isDark) Color.rgb(0x2B, 0x4C, 0x73) else Color.rgb(0xCF, 0xE3, 0xFA)
+    private val lineColor = if (isDark) Color.rgb(0x60, 0x60, 0x60) else Color.rgb(0xB0, 0xB0, 0xB0)
+    val backColor = if (isDark) Color.rgb(0x26, 0x26, 0x26) else Color.rgb(0xF5, 0xF5, 0xF5)
+
+    fun pixels(size: Int): Int = (size * context.resources.displayMetrics.density).toInt()
+
+    fun frame() = GradientDrawable().apply {
+        setColor(backColor)
+        setStroke(pixels(1), lineColor)
+    }
+
+    fun note(text: String, space: Int): TextView = label(text, noteColor, space)
+
+    /** 候補と、あればページ番号。 */
+    fun items(screen: Screen, space: Int, choose: (Int) -> Unit): List<View> {
+        val items = screen.candidates.mapIndexed { index, item ->
+            // 予測は数字キーでは選べないので、番号を付けない
+            val number = if (screen.selected != null) "${index + 1} " else ""
+            label(number + item.text + if (item.learned) " ★" else "", textColor, space).apply {
+                isSelected = index == screen.selected
+                if (isSelected) setBackgroundColor(selectedColor)
+                if (screen.selected != null) setOnClickListener { choose(index) }
+            }
+        }
+        val page = if (screen.pages > 1) note("${screen.page + 1}/${screen.pages}", space) else null
+        return items + listOfNotNull(page)
+    }
+
+    private fun label(text: String, color: Int, space: Int) = TextView(context).apply {
+        this.text = text
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(pixels(12), pixels(space), pixels(12), pixels(space))
+    }
+}
+
+/** 画面の下に横に並べる候補。 */
+@SuppressLint("ViewConstructor")
+internal class CandidateBar(
+    context: Context,
+    private val style: CandidateStyle,
+    private val choose: (Int) -> Unit,
+) : HorizontalScrollView(context) {
+    private val row = LinearLayout(context)
 
     init {
-        setBackgroundColor(if (isDark) Color.rgb(0x26, 0x26, 0x26) else Color.rgb(0xF5, 0xF5, 0xF5))
+        setBackgroundColor(style.backColor)
         isHorizontalScrollBarEnabled = false
         row.gravity = Gravity.CENTER_VERTICAL
         addView(row)
@@ -32,35 +76,47 @@ internal class CandidateBar(context: Context, private val choose: (Int) -> Unit)
 
     fun show(screen: Screen) {
         row.removeAllViews()
-        screen.candidates.forEachIndexed { index, item ->
-            val isSelected = index == screen.selected
-            // 予測は数字キーでは選べないので、番号を付けない
-            val number = if (screen.selected != null) "${index + 1} " else ""
-            val view = label(number + item.text + if (item.learned) " ★" else "", textColor)
-            if (isSelected) view.setBackgroundColor(selectedColor)
-            if (screen.selected != null) view.setOnClickListener { choose(index) }
-            view.isSelected = isSelected
-            row.addView(view)
-        }
-        if (screen.pages > 1) row.addView(label("${screen.page + 1}/${screen.pages}", noteColor))
+        style.items(screen, SPACE, choose).forEach(row::addView)
         val selected = screen.selected?.let(row::getChildAt)
         post { scrollTo(((selected?.right ?: 0) - width).coerceAtLeast(0), 0) }
     }
 
-    /** 高さを変えずに、中身だけを消す。 */
-    fun clear() = showMode("")
-
-    fun showMode(text: String) {
+    fun showNote(text: String) {
         row.removeAllViews()
-        row.addView(label(text, noteColor))
+        row.addView(style.note(text, SPACE))
         scrollTo(0, 0)
     }
 
-    private fun label(text: String, color: Int) = TextView(context).apply {
-        this.text = text
-        setTextColor(color)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        val density = resources.displayMetrics.density
-        setPadding((12 * density).toInt(), (8 * density).toInt(), (12 * density).toInt(), (8 * density).toInt())
+    private companion object {
+        const val SPACE = 8
+    }
+}
+
+/** 入力中の文字の近くに、縦に並べる候補。 */
+@SuppressLint("ViewConstructor")
+internal class CandidateList(
+    context: Context,
+    private val style: CandidateStyle,
+    private val choose: (Int) -> Unit,
+) : LinearLayout(context) {
+    init {
+        orientation = VERTICAL
+        background = style.frame()
+        val line = style.pixels(1)
+        setPadding(line, line, line, line)
+        elevation = style.pixels(4).toFloat()
+    }
+
+    fun show(screen: Screen) = fill(style.items(screen, SPACE, choose))
+
+    fun showNote(text: String) = fill(listOf(style.note(text, SPACE)))
+
+    private fun fill(items: List<View>) {
+        removeAllViews()
+        items.forEach { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
+    }
+
+    private companion object {
+        const val SPACE = 5
     }
 }

@@ -1,0 +1,106 @@
+package osakarukan.ime
+
+import android.app.Application
+import android.graphics.Matrix
+import android.graphics.Point
+import android.graphics.Rect
+import android.graphics.RectF
+import android.view.View
+import android.view.inputmethod.CursorAnchorInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class CandidateAreaTest {
+    private val area = CandidateArea(RuntimeEnvironment.getApplication()) {}
+
+    /** 「きょうは」「いいてんき」。1文字は幅20、高さ30。アプリの左上は(100, 200)。 */
+    private fun info(y: Float, composing: Boolean = true) = CursorAnchorInfo.Builder().apply {
+        setMatrix(Matrix().apply { setTranslate(100f, 200f) })
+        val visible = CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION
+        setInsertionMarkerLocation(180f, y, y + 25, y + 30, visible)
+        if (composing) {
+            setComposingText(5, "今日はいい天気")
+            repeat(7) { addCharacterBounds(5 + it, it * 20f, y, it * 20f + 20, y + 30, visible) }
+        }
+    }.build()
+
+    private fun screen(focused: Int?) = Screen(
+        on = true,
+        parts = listOf(Part("今日は", focused == 0), Part("いい天気", focused == 1)),
+        cursor = 0,
+        candidates = List(5) { Item("候補$it", false) },
+        selected = if (focused == null) null else 0,
+        page = 0,
+        pages = 1,
+    )
+
+    private fun layout() {
+        area.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1800, View.MeasureSpec.AT_MOST),
+        )
+        area.layout(0, 0, 1200, area.measuredHeight)
+    }
+
+    private fun show(screen: Screen, anchor: CursorAnchorInfo?): Rect {
+        area.anchor = anchor
+        area.show(screen)
+        layout()
+        return area.touchable
+    }
+
+    @Test
+    fun listIsPlacedAtTheFocusedClause() {
+        val first = show(screen(0), info(0f))
+        assertEquals(100, first.left)
+        assertTrue("$first", first.top in 230..235)
+        assertEquals("アプリの画面は動かさない", 1800, area.contentTop)
+        // 次の文節は、3文字ぶん右
+        assertEquals(160, show(screen(1), info(0f)).left)
+        // 予測は、未確定の文字の先頭にそろえる
+        assertEquals(100, show(screen(null), info(0f)).left)
+        // 文字の範囲を知らせないアプリでは、カーソルの位置に出す
+        assertEquals(280, show(screen(0), info(0f, composing = false)).left)
+    }
+
+    @Test
+    fun listMovesAboveNearTheBottomAndStaysInside() {
+        val low = show(screen(0), info(1550f))
+        assertTrue("$low", low.bottom in 1745..1750 && low.height() > 50)
+        val line = RectF(1190f, 100f, 1200f, 130f)
+        assertEquals(Point(900, 132), CandidateArea.place(line, 300, 200, 1200, 1800, 2))
+        // 上にも下にも入らない、または文字が画面の外
+        assertNull(CandidateArea.place(line, 300, 1790, 1200, 1800, 2))
+        assertNull(CandidateArea.place(RectF(0f, -40f, 9f, -10f), 300, 200, 1200, 1800, 2))
+    }
+
+    @Test
+    fun barIsUsedWhenThePositionIsUnknown() {
+        val bar = show(screen(0), null)
+        assertEquals(0, bar.left)
+        assertEquals(1200, bar.right)
+        assertEquals(1800, bar.bottom)
+        assertEquals(bar.top, area.contentTop)
+        // 空にしても帯の場所を保ち、アプリの画面を動かさない
+        area.clear()
+        layout()
+        assertEquals(bar, area.touchable)
+    }
+
+    @Test
+    fun clearedListLeavesNothingToTouch() {
+        show(screen(0), info(0f))
+        area.clear()
+        layout()
+        assertTrue(area.touchable.isEmpty)
+        assertEquals(1800, area.contentTop)
+    }
+}

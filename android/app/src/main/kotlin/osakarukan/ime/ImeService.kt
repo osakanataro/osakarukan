@@ -1,5 +1,6 @@
 package osakarukan.ime
 
+import android.graphics.Rect
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
@@ -7,7 +8,9 @@ import android.os.Trace
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.LinearLayout
@@ -17,7 +20,10 @@ import android.widget.TextView
 class ImeService : InputMethodService() {
     private val main = Handler(Looper.getMainLooper())
     private val composer = Composer(Host::request, { currentInputConnection }, ::show)
-    private var bar: CandidateBar? = null
+    private var area: CandidateArea? = null
+
+    /** アプリが知らせた文字の位置。知らせないアプリでは`null`のまま。 */
+    private var anchor: CursorAnchorInfo? = null
     private var isAllowed = false
     private var isOn = false
 
@@ -47,6 +53,13 @@ class ImeService : InputMethodService() {
         if (Host.state == Host.State.FAILED) Host.load(this)
         isPrivate = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
         if (Host.state == Host.State.READY) composer.reset()
+        anchor = null
+        area?.anchor = null
+        if (isAllowed) {
+            currentInputConnection?.requestCursorUpdates(
+                InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR,
+            )
+        }
     }
 
     override fun onFinishInput() {
@@ -61,6 +74,11 @@ class ImeService : InputMethodService() {
     ) {
         super.onUpdateSelection(oldStart, oldEnd, start, end, composingStart, composingEnd)
         composer.selectionChanged(start, end, composingStart, composingEnd)
+    }
+
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
+        anchor = info
+        area?.anchor = info
     }
 
     /** 利用者が「戻る」で帯を閉じたとき。アプリが文字を確定することがあるので、こちらも合わせる。 */
@@ -95,7 +113,11 @@ class ImeService : InputMethodService() {
     override fun onEvaluateFullscreenMode() = false
 
     override fun onCreateCandidatesView(): View =
-        CandidateBar(this) { index -> composer.press("${index + 1}") }.also { bar = it }
+        CandidateArea(this) { index -> composer.press("${index + 1}") }.also {
+            it.anchor = anchor
+            it.isFull = !onEvaluateInputViewShown()
+            area = it
+        }
 
     /** 物理キーボードがないときに出す案内。 */
     override fun onCreateInputView(): View = LinearLayout(this).apply {
@@ -113,10 +135,23 @@ class ImeService : InputMethodService() {
         addView(button)
     }
 
-    /** 候補の帯が、アプリの下端の入力欄に重ならないようにする。 */
+    /**
+     * 下端の帯は、アプリの入力欄に重ならないように場所を空けてもらう。
+     * 文字の近くの一覧では、アプリの画面を動かさず、一覧の外に触れた操作はアプリに渡す。
+     */
     override fun onComputeInsets(insets: Insets) {
         super.onComputeInsets(insets)
         insets.contentTopInsets = insets.visibleTopInsets
+        val area = area?.takeIf { it.isFull } ?: return
+        val origin = IntArray(2).also(area::getLocationInWindow)
+        // 出していないときに場所を求めると、アプリの画面が全部隠れる。[CandidateArea]は画面いっぱいなので、
+        // 既定の計算に任せてもそうなる
+        val bottom = window.window?.decorView?.height ?: return
+        insets.contentTopInsets = if (area.isShown) origin[1] + area.contentTop else bottom
+        insets.visibleTopInsets = insets.contentTopInsets
+        insets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        val touchable = if (area.isShown) area.touchable else Rect()
+        insets.touchableRegion.set(touchable.apply { offset(origin[0], origin[1]) })
     }
 
     private fun show(screen: Screen) {
@@ -132,7 +167,7 @@ class ImeService : InputMethodService() {
         } else {
             // 続けて打つときに画面が動かないように、空の帯をしばらく残す。
             // 未確定の文字がある間は隠さない。Chromeは、隠れたときに文字を確定してしまう
-            bar?.clear()
+            area?.clear()
             if (screen.parts.isEmpty()) main.postDelayed(hideBar, BAR_KEPT)
         }
     }
@@ -144,11 +179,32 @@ class ImeService : InputMethodService() {
     override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean =
         isBarShown || super.onShowInputRequested(flags, configChange)
 
-    private fun showBar(fill: (CandidateBar) -> Unit) {
+    private fun showBar(fill: (CandidateArea) -> Unit) {
         isBarShown = true
         setCandidatesViewShown(true)
-        bar?.let(fill)
+        area?.let {
+            // 物理キーボードがなく、案内を出しているときは、その上に帯だけを出す
+            it.isFull = !onEvaluateInputViewShown()
+            fill(it)
+        }
+        if (area?.isShown != true) restoreFrame()
         if (!isShowInputRequested) requestShowSelf(0)
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        if (isBarShown && area?.isShown != true) restoreFrame()
+    }
+
+    /**
+     * 候補の外側の枠を、表示し直してもらう。
+     *
+     * キーボードのつなぎ直しなどで画面が作り直されると、Androidの持つ枠が隠れたまま残り、
+     * 候補を出しても見えないことがある。値を変えたときだけ見直されるので、2回呼ぶ。
+     */
+    private fun restoreFrame() {
+        setExtractViewShown(false)
+        setExtractViewShown(true)
     }
 
     internal companion object {
