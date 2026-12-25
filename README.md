@@ -114,7 +114,7 @@ cargo test --release -p osakarukan-tsf -p osakarukan-server -p osakarukan-settin
 - Android SDK：API 37、Build-Tools 37.0.0、NDK 28.2.13676358
 - Rustのターゲット：`rustup target add aarch64-linux-android x86_64-linux-android`
 
-置いた場所を環境変数で指定してから、変換エンジン、アプリの順に作る。
+置いた場所を環境変数で指定してから、変換エンジン、アプリの順に作る。初回は、変換エンジンのビルドに時間がかかる（2コアのノートPCで約16分）。
 
 ```powershell
 $env:JAVA_HOME = 'C:\Android\jdk-21'
@@ -128,6 +128,8 @@ APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発�
 ```powershell
 & "$env:ANDROID_HOME\platform-tools\adb.exe" install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
+
+配布用の版が入っている端末には、署名が違うので入れられない。先に配布用の版を削除すると、学習した語、ユーザー辞書、設定も消える。
 
 入れた後、osakarukanを開き、画面の案内に沿って有効にする。arm64の端末では、内積命令（dotprod）に対応したCPUが要る。
 
