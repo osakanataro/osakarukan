@@ -14,6 +14,8 @@ pub struct Settings {
     pub style: Style,
     pub learning: bool,
     pub prediction: bool,
+    /// 物理キーボードでも、隣のキーの打ち間違いを補う。
+    pub correction: bool,
 }
 
 impl Default for Settings {
@@ -22,6 +24,7 @@ impl Default for Settings {
             style: Style::default(),
             learning: true,
             prediction: true,
+            correction: false,
         }
     }
 }
@@ -52,16 +55,18 @@ impl Settings {
             style: find("style").and_then(Style::from_name).unwrap_or_default(),
             learning: find("learning") == Some("on"),
             prediction: find("prediction") != Some("off"),
+            correction: find("correction") == Some("on"),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let switch = |on| if on { "on" } else { "off" };
         let text = format!(
-            "style={}\nlearning={}\nprediction={}\n",
+            "style={}\nlearning={}\nprediction={}\ncorrection={}\n",
             self.style.name(),
             switch(self.learning),
             switch(self.prediction),
+            switch(self.correction),
         );
         file::replace(path, &[text.as_bytes()]).context("設定を保存できません")
     }
@@ -81,6 +86,7 @@ mod tests {
                 style,
                 learning: false,
                 prediction: false,
+                correction: true,
             };
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path), settings);

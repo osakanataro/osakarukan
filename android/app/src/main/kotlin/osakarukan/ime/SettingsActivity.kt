@@ -24,6 +24,7 @@ class SettingsActivity : Activity() {
     private lateinit var styles: RadioGroup
     private lateinit var learning: Switch
     private lateinit var prediction: Switch
+    private lateinit var correction: Switch
     private lateinit var clear: Button
 
     /**
@@ -67,6 +68,8 @@ class SettingsActivity : Activity() {
             })
         }
         prediction = add(Switch(this).apply { text = "予測変換を使う" })
+        correction = add(Switch(this).apply { text = "物理キーボードで、隣のキーの打ち間違いを補う" })
+        note("1文字だけ隣のキーを打ったとみて、正しい語も候補に加えます。画面キーボードでは、いつも補います。")
         learning = add(Switch(this).apply { text = "学習を使う" })
         note("オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。")
         button("学習した語の一覧") { startActivity(Intent(this, LearnedActivity::class.java)) }
@@ -77,6 +80,7 @@ class SettingsActivity : Activity() {
         styles.setOnCheckedChangeListener { _, _ -> change() }
         val changed = CompoundButton.OnCheckedChangeListener { _, _ -> change() }
         prediction.setOnCheckedChangeListener(changed)
+        correction.setOnCheckedChangeListener(changed)
         learning.setOnCheckedChangeListener(changed)
         enable(false)
 
@@ -94,7 +98,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun enable(isEnabled: Boolean) {
-        val controls = List(styles.childCount, styles::getChildAt) + listOf(prediction, learning, clear)
+        val controls = List(styles.childCount, styles::getChildAt) + listOf(prediction, correction, learning, clear)
         controls.forEach { it.isEnabled = isEnabled }
     }
 
@@ -105,6 +109,7 @@ class SettingsActivity : Activity() {
             isShowing = true
             styles.check(STYLES.indexOfFirst { it.first == preferences.style } + 1)
             prediction.isChecked = preferences.prediction
+            correction.isChecked = preferences.correction
             learning.isChecked = preferences.learning
             isShowing = false
             enable(true)
@@ -116,7 +121,7 @@ class SettingsActivity : Activity() {
     private fun change() {
         if (isShowing) return
         val style = STYLES.getOrNull(styles.checkedRadioButtonId - 1)?.first ?: return
-        val preferences = Preferences(style, learning.isChecked, prediction.isChecked)
+        val preferences = Preferences(style, learning.isChecked, prediction.isChecked, correction.isChecked)
         Host.manage(Protocol.set(preferences), ::show)
     }
 

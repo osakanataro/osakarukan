@@ -50,6 +50,7 @@ impl Store {
 
     fn apply(&self, engine: &mut Engine) {
         engine.set_prediction_enabled(self.settings.prediction);
+        engine.set_correction_enabled(self.settings.correction);
         if let Some(learning) = &mut engine.learning {
             learning.set_enabled(self.settings.learning);
         }
@@ -82,6 +83,7 @@ impl Store {
                         .context("不明なキー割り当てです")?,
                     learning: preferences.learning,
                     prediction: preferences.prediction,
+                    correction: preferences.correction,
                 };
                 settings.save(&self.folder.join("settings.txt"))?;
                 for input in inputs.values_mut() {
@@ -156,6 +158,7 @@ impl Store {
                 style: self.settings.style.name().to_string(),
                 learning: self.settings.learning,
                 prediction: self.settings.prediction,
+                correction: self.settings.correction,
             },
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),

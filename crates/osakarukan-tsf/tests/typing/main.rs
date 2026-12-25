@@ -467,6 +467,7 @@ fn types_into_an_application_without_registration() {
             style: style.into(),
             learning,
             prediction: true,
+            correction: false,
         };
         let request = Manage::Set(preferences);
         let mut client = Client::connect().unwrap();

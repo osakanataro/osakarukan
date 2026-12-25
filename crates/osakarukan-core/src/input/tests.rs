@@ -679,3 +679,21 @@ fn a_neighbouring_key_is_corrected_in_candidates_without_learning() {
     assert_eq!(keyboard.press("Enter"), "会議");
     assert!(keyboard.learned().is_empty());
 }
+
+#[test]
+fn physical_keys_are_corrected_only_when_turned_on() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    let meeting = "会議".to_string();
+    keyboard.press("k a u g i");
+    assert!(!surfaces(&keyboard).contains(&meeting));
+    keyboard.press("Escape Escape");
+    keyboard.engine.set_correction_enabled(true);
+    keyboard.press("k a u g i");
+    assert!(surfaces(&keyboard).contains(&meeting));
+    // 予測変換がオフでも、変換の候補には出る
+    keyboard.engine.set_prediction_enabled(false);
+    keyboard.press("Escape Escape k a u g i");
+    assert!(surfaces(&keyboard).is_empty());
+    keyboard.press("Space Space");
+    assert!(surfaces(&keyboard).contains(&meeting));
+}

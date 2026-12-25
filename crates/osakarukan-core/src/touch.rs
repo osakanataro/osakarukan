@@ -1,4 +1,4 @@
-//! 画面キーボードの押し間違い。隣のキーを押したと考えたときの語を探す。LLMは使わない。
+//! キーの打ち間違い。隣のキーを押したと考えたときの語を探す。LLMは使わない。
 //!
 //! 1か所だけ間違えたと考える。費用は辞書と同じ尺度（-500・log 確率）で足し合わせる。
 
@@ -12,6 +12,29 @@ use crate::predict::{Prediction, Words};
 
 /// 触れた場所の近くにある、ほかのキーと、それを押すつもりだったと考えるときの費用。
 pub type Near = Vec<(char, u32)>;
+
+/// 物理キーボードで隣にあるキー。段ごとのずれは、JIS配列とUS配列で同じ。
+pub(crate) fn beside(key: char) -> Near {
+    const ROWS: [(&str, f32); 3] = [("qwertyuiop", 0.0), ("asdfghjkl", 0.25), ("zxcvbnm", 0.75)];
+    /// キー1つ分離れたときの費用と、隣とみなす距離の2乗の上限。
+    const PER_DISTANCE: f32 = 2040.0;
+    const REACH: f32 = 1.3;
+    let places = || {
+        ROWS.iter().enumerate().flat_map(|(y, (row, shift))| {
+            let keys = row.chars().enumerate();
+            keys.map(move |(x, c)| (c, x as f32 + shift, y as f32))
+        })
+    };
+    let Some((_, x, y)) = places().find(|place| place.0 == key) else {
+        return Near::new();
+    };
+    places()
+        .filter(|place| place.0 != key)
+        .map(|(c, other_x, other_y)| (c, (other_x - x).powi(2) + (other_y - y).powi(2)))
+        .filter(|(_, distance)| *distance <= REACH)
+        .map(|(c, distance)| (c, (PER_DISTANCE * distance) as u32))
+        .collect()
+}
 
 /// 直した候補の数。
 pub(crate) const LIMIT: usize = 3;
@@ -257,6 +280,19 @@ mod tests {
         others
             .map(|p| (p.0, (500.0 * distance(p) / 0.245) as u32))
             .collect()
+    }
+
+    #[test]
+    fn physical_neighbours_follow_the_staggered_rows() {
+        let keys = |key| {
+            let mut keys: Vec<char> = beside(key).into_iter().map(|n| n.0).collect();
+            keys.sort();
+            keys.into_iter().collect::<String>()
+        };
+        assert_eq!(keys('t'), "gry");
+        assert_eq!(keys('a'), "qsz");
+        assert_eq!(keys('o'), "ilp");
+        assert_eq!(keys('1'), "");
     }
 
     /// 実際の辞書での結果と速さ。環境変数`OSAKARUKAN_DICT`が必要。

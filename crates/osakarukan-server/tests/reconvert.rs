@@ -90,6 +90,7 @@ fn readings_are_found_for_selected_text() {
             style: style.into(),
             learning: true,
             prediction: true,
+            correction: false,
         };
         let mut settings = Client::connect().unwrap();
         settings

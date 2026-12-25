@@ -15,6 +15,7 @@ pub struct Engine {
     pub learning: Option<Learning>,
     pub user: Option<UserDictionary>,
     prediction: bool,
+    correction: bool,
 }
 
 impl Engine {
@@ -25,6 +26,7 @@ impl Engine {
             learning: None,
             user: None,
             prediction: true,
+            correction: false,
         }
     }
 
@@ -34,6 +36,15 @@ impl Engine {
 
     pub fn set_prediction_enabled(&mut self, enabled: bool) {
         self.prediction = enabled;
+    }
+
+    pub(crate) fn is_correction_enabled(&self) -> bool {
+        self.correction
+    }
+
+    /// 物理キーボードでも、隣のキーの打ち間違いを補う。初期状態ではオフ。
+    pub fn set_correction_enabled(&mut self, enabled: bool) {
+        self.correction = enabled;
     }
 
     /// 文を変換し、文節に分けて返す。`context`は入力位置より前の文。

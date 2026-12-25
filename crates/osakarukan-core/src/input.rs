@@ -15,7 +15,7 @@ use crate::engine::Engine;
 use crate::keymap::{Command, Key, Keymap, Press, State, Style};
 use crate::predict::{self, Prediction};
 use crate::sentence::Segment;
-use crate::touch::Near;
+use crate::touch::{self, Near};
 use crate::{Candidate, Source};
 
 /// 一度に見せる候補の数。数字キーで選べる数でもある。
@@ -240,8 +240,16 @@ impl Input {
         }
     }
 
-    /// キーを1つ処理する。
+    /// 物理キーボードのキーを1つ処理する。
     pub fn press(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
+        let near = match press.key {
+            Key::Char(c) if engine.is_correction_enabled() => touch::beside(c),
+            _ => Near::new(),
+        };
+        self.touch(engine, press, near)
+    }
+
+    fn handle(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
         let is_consumed = self.consumes(press);
         self.just_learned = false;
         if !is_consumed {
@@ -268,7 +276,7 @@ impl Input {
     /// 画面キーボードのキーを処理する。`near`は、触れた場所の近くにあったほかのキー。
     pub fn touch(&mut self, engine: &mut Engine, press: Press, near: Near) -> Result<Response> {
         self.near = near;
-        let response = self.press(engine, press);
+        let response = self.handle(engine, press);
         self.near.clear();
         response
     }

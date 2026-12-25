@@ -89,6 +89,9 @@ pub struct Preferences {
     pub style: String,
     pub learning: bool,
     pub prediction: bool,
+    /// 物理キーボードでも、隣のキーの打ち間違いを補う。前の版の設定画面は送らない。
+    #[serde(default)]
+    pub correction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

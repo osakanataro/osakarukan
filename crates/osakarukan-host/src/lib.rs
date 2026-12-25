@@ -25,11 +25,11 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
         }
         Request::Press(key) | Request::Touch { key, .. } => {
             if let Ok(press) = Press::parse(key) {
-                let near = match request {
-                    Request::Touch { near, .. } => near.clone(),
-                    _ => Vec::new(),
+                let result = match request {
+                    Request::Touch { near, .. } => input.touch(engine, press, near.clone()),
+                    _ => input.press(engine, press),
                 };
-                match input.touch(engine, press, near) {
+                match result {
                     Ok(response) => {
                         reply.consumed = response.consumed;
                         reply.commit = response.commit;

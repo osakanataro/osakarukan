@@ -269,11 +269,13 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(screen.send(101, CB_GETCURSEL, 0), 0);
     assert_eq!(screen.send(102, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(103, BM_GETCHECK, 0), 1);
+    assert_eq!(screen.send(105, BM_GETCHECK, 0), 0);
     screen.save("general.bmp");
     screen.click(102);
     screen.click(103);
+    screen.click(105);
     let now = status(&mut client).preferences;
-    assert!(!now.prediction && !now.learning);
+    assert!(!now.prediction && !now.learning && now.correction);
     screen.click(102);
     screen.click(103);
     // キー割り当ては、矢印キーで選ぶ
@@ -282,7 +284,10 @@ fn settings_can_be_changed_from_the_window() {
     assert!(now.prediction && now.learning);
     assert_eq!(now.style, "atok");
     let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
-    assert_eq!(saved, "style=atok\nlearning=on\nprediction=on\n");
+    assert_eq!(
+        saved,
+        "style=atok\nlearning=on\nprediction=on\ncorrection=on\n"
+    );
 
     // 学習：検索、1件の無効化と解除、全削除
     screen.send(100, TCM_SETCURFOCUS, 1);

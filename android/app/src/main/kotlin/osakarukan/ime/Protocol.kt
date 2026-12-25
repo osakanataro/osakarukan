@@ -34,7 +34,13 @@ internal data class Reply(
     val again: Again?,
 )
 
-internal data class Preferences(val style: String, val learning: Boolean, val prediction: Boolean)
+internal data class Preferences(
+    val style: String,
+    val learning: Boolean,
+    val prediction: Boolean,
+    /** 物理キーボードでも、隣のキーの打ち間違いを補う。 */
+    val correction: Boolean = false,
+)
 
 /** 一覧の先頭。[total]は、届かなかった分も含む件数。 */
 data class Page<T>(val total: Int, val items: List<T>)
@@ -109,6 +115,7 @@ internal object Protocol {
             .put("style", preferences.style)
             .put("learning", preferences.learning)
             .put("prediction", preferences.prediction)
+            .put("correction", preferences.correction)
         return manage("Set", values)
     }
 
@@ -171,6 +178,7 @@ internal object Protocol {
             style = values.getString("style"),
             learning = values.getBoolean("learning"),
             prediction = values.getBoolean("prediction"),
+            correction = values.getBoolean("correction"),
         )
     }
 }

@@ -48,6 +48,7 @@ const STYLE: u16 = 101;
 const PREDICTION: u16 = 102;
 const LEARNING: u16 = 103;
 const LICENSES: u16 = 104;
+const CORRECTION: u16 = 105;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -266,17 +267,23 @@ impl Window {
             let name = wide(name);
             send(list, CB_ADDSTRING, 0, name.as_ptr() as isize);
         }
-        check(PREDICTION, "予測変換を使う", (30, 105, 540, 24))?;
-        check(LEARNING, "学習を使う", (30, 145, 540, 24))?;
+        check(PREDICTION, "予測変換を使う", (30, 98, 540, 24))?;
+        check(CORRECTION, "隣のキーの打ち間違いを補う", (30, 134, 540, 24))?;
+        label(
+            0,
+            "1文字だけ隣のキーを打ったとみて、正しい語も候補に加えます。",
+            (49, 160, 530, 20),
+        )?;
+        check(LEARNING, "学習を使う", (30, 194, 540, 24))?;
         label(
             0,
             "オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。",
-            (49, 171, 530, 40),
+            (49, 220, 530, 40),
         )?;
         label(
             0,
             "変更は、すぐにすべてのアプリに反映されます。",
-            (30, 225, 540, 20),
+            (30, 274, 540, 20),
         )?;
         button(0, LICENSES, "ライセンス...", (485, 384, 110, 28))?;
 
@@ -540,7 +547,7 @@ impl Window {
         }
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
-        for id in [STYLE, PREDICTION, LEARNING] {
+        for id in [STYLE, PREDICTION, CORRECTION, LEARNING] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
         if let Some(Status { preferences, .. }) = status {
@@ -548,6 +555,7 @@ impl Window {
             send(self.control(STYLE), CB_SETCURSEL, style.unwrap_or(0), 0);
             for (id, on) in [
                 (PREDICTION, preferences.prediction),
+                (CORRECTION, preferences.correction),
                 (LEARNING, preferences.learning),
             ] {
                 let check = if on { BST_CHECKED } else { BST_UNCHECKED };
@@ -563,6 +571,7 @@ impl Window {
             style: STYLES[style.min(STYLES.len() - 1)].0.to_string(),
             learning: is_on(LEARNING),
             prediction: is_on(PREDICTION),
+            correction: is_on(CORRECTION),
         };
         self.say("");
         let report = self.ask(Manage::Set(preferences));
@@ -685,7 +694,7 @@ impl Window {
 
     fn command(&self, id: u16, code: u32) {
         match (id, code) {
-            (STYLE, CBN_SELCHANGE) | (PREDICTION | LEARNING, BN_CLICKED) => self.set(),
+            (STYLE, CBN_SELCHANGE) | (PREDICTION | CORRECTION | LEARNING, BN_CLICKED) => self.set(),
             (SEARCH, EN_CHANGE) => {
                 self.say("");
                 self.load_learned();
