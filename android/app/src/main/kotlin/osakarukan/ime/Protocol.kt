@@ -36,6 +36,20 @@ internal data class Reply(
 
 internal data class Preferences(val style: String, val learning: Boolean, val prediction: Boolean)
 
+/** 一覧の先頭。[total]は、届かなかった分も含む件数。 */
+data class Page<T>(val total: Int, val items: List<T>)
+
+data class Learned(
+    val reading: String,
+    val surface: String,
+    val count: Int,
+    /** 1970年からの秒数。 */
+    val lastUsed: Long,
+    val disabled: Boolean,
+)
+
+data class Word(val reading: String, val surface: String, val note: String)
+
 internal object Protocol {
     const val DISCARD = "\"Discard\""
 
@@ -89,8 +103,53 @@ internal object Protocol {
             .put("style", preferences.style)
             .put("learning", preferences.learning)
             .put("prediction", preferences.prediction)
-        return JSONObject().put("Manage", JSONObject().put("Set", values)).toString()
+        return manage("Set", values)
     }
+
+    private fun manage(name: String, value: JSONObject): String =
+        JSONObject().put("Manage", JSONObject().put(name, value)).toString()
+
+    fun learned(query: String): String = manage("Learned", JSONObject().put("query", query))
+
+    fun learned(report: JSONObject): Page<Learned> = page(report.getJSONObject("Learned")) {
+        Learned(
+            reading = it.getString("reading"),
+            surface = it.getString("surface"),
+            count = it.getInt("count"),
+            lastUsed = it.getLong("last_used"),
+            disabled = it.getBoolean("disabled"),
+        )
+    }
+
+    fun setDisabled(entry: Learned, disabled: Boolean): String = manage(
+        "SetDisabled",
+        JSONObject()
+            .put("reading", entry.reading)
+            .put("surface", entry.surface)
+            .put("disabled", disabled),
+    )
+
+    fun words(query: String): String = manage("Words", JSONObject().put("query", query))
+
+    fun words(report: JSONObject): Page<Word> = page(report.getJSONObject("Words")) {
+        Word(it.getString("reading"), it.getString("surface"), it.getString("note"))
+    }
+
+    fun addWord(word: Word): String = manage(
+        "AddWord",
+        JSONObject()
+            .put("reading", word.reading)
+            .put("surface", word.surface)
+            .put("note", word.note),
+    )
+
+    fun removeWord(word: Word): String = manage(
+        "RemoveWord",
+        JSONObject().put("reading", word.reading).put("surface", word.surface),
+    )
+
+    private fun <T> page(json: JSONObject, make: (JSONObject) -> T): Page<T> =
+        Page(json.getInt("total"), json.getJSONArray("items").map(make))
 
     /** 設定の依頼への返事。失敗なら、画面に出せる説明を持つ例外。 */
     fun answer(text: String): Result<JSONObject> {

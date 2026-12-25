@@ -1,0 +1,108 @@
+package osakarukan.ime
+
+import android.app.AlertDialog
+import android.widget.EditText
+import android.widget.ListView
+import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class)
+class ListActivityTest {
+    @Before
+    fun open() {
+        assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
+        Host.load(RuntimeEnvironment.getApplication())
+        settle()
+        ask(Protocol.CLEAR_LEARNING)
+        ask(Protocol.set(Preferences("ms-ime", learning = true, prediction = true)))
+        words().forEach { ask(Protocol.removeWord(it)) }
+    }
+
+    private fun ask(message: String) = Protocol.answer(Engine.request(message)!!).getOrThrow()
+    private fun words() = Protocol.words(ask(Protocol.words(""))).items
+    private fun learned() = Protocol.learned(ask(Protocol.learned(""))).items
+
+    private fun ListActivity<*>.rows(): List<Any> {
+        val list = findViewById<ListView>(ListActivity.LIST)
+        return List(list.adapter.count) { list.adapter.getItem(it) }
+    }
+
+    private fun ListActivity<*>.tap(row: Int, button: Int) {
+        val list = findViewById<ListView>(ListActivity.LIST)
+        list.performItemClick(list.adapter.getView(row, null, list), row, row.toLong())
+        ShadowAlertDialog.getLatestAlertDialog().getButton(button).performClick()
+        settle()
+    }
+
+    private fun ListActivity<*>.fill(id: Int, text: String) {
+        findViewById<EditText>(id).setText(text)
+    }
+
+    /** 「かんじ」を2番目の候補で確定して、学習させる。 */
+    private fun learn() {
+        Engine.setPrivate(false)
+        Engine.request(Protocol.DISCARD)
+        if (!Protocol.reply(Engine.request(Protocol.DISCARD)!!).screen.on) {
+            Engine.request(Protocol.press("Zenkaku"))
+        }
+        for (key in listOf("k", "a", "n", "j", "i", "Space", "Space", "Enter")) {
+            Engine.request(Protocol.press(key))
+        }
+    }
+
+    @Test
+    fun learnedWordIsDisabledWithoutBeingDeleted() {
+        learn()
+        val word = learned().single()
+        val screen = Robolectric.buildActivity(LearnedActivity::class.java).setup().get()
+        settle()
+        assertEquals(listOf<Any>(word), screen.rows())
+
+        screen.tap(0, AlertDialog.BUTTON_NEGATIVE)
+        assertEquals(word, learned().single())
+        screen.tap(0, AlertDialog.BUTTON_POSITIVE)
+        assertEquals(word.copy(disabled = true), learned().single())
+        assertEquals(learned(), screen.rows())
+        // もう一度確定しても、無効のまま
+        learn()
+        assertEquals(true, learned().single { it.surface == word.surface }.disabled)
+
+        screen.tap(0, AlertDialog.BUTTON_POSITIVE)
+        assertEquals(false, learned().single { it.surface == word.surface }.disabled)
+    }
+
+    @Test
+    fun wordsAreAddedSearchedAndRemoved() {
+        val screen = Robolectric.buildActivity(WordsActivity::class.java).setup().get()
+        fun add(reading: String, surface: String) {
+            screen.fill(WordsActivity.READING, reading)
+            screen.fill(WordsActivity.READING + 1, surface)
+            screen.findViewById<android.view.View>(WordsActivity.ADD).performClick()
+            settle()
+        }
+        settle()
+        add("おさかるかん", "osakarukan")
+        add("てすと", "試験用")
+        assertEquals(2, screen.rows().size)
+        assertEquals("", screen.findViewById<EditText>(WordsActivity.READING).text.toString())
+        // 重なる語と空の欄では増えず、書きかけの内容も消さない
+        add("てすと", "試験用")
+        add("", "")
+        assertEquals(2, words().size)
+
+        screen.fill(ListActivity.SEARCH, "試験")
+        settle()
+        assertEquals(listOf<Any>(Word("てすと", "試験用", "")), screen.rows())
+        screen.tap(0, AlertDialog.BUTTON_POSITIVE)
+        assertEquals(listOf(Word("おさかるかん", "osakarukan", "")), words())
+    }
+}

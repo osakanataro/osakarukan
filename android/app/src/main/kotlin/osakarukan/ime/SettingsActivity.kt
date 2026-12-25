@@ -69,6 +69,8 @@ class SettingsActivity : Activity() {
         prediction = add(Switch(this).apply { text = "予測変換を使う" })
         learning = add(Switch(this).apply { text = "学習を使う" })
         note("オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。")
+        button("学習した語の一覧") { startActivity(Intent(this, LearnedActivity::class.java)) }
+        button("ユーザー辞書") { startActivity(Intent(this, WordsActivity::class.java)) }
         clear = button("学習した記録をすべて削除...", ::confirmClear)
 
         styles.setOnCheckedChangeListener { _, _ -> change() }
@@ -119,7 +121,8 @@ class SettingsActivity : Activity() {
 
     private fun confirmClear() {
         AlertDialog.Builder(this)
-            .setMessage("学習した記録を、無効にした印も含めてすべて削除します。元に戻せません。")
+            .setMessage("学習した記録を、無効にした印も含めてすべて削除します。" +
+                "元に戻せません。ユーザー辞書は消えません。")
             .setNegativeButton("やめる", null)
             .setPositiveButton("すべて削除") { _, _ ->
                 Host.manage(Protocol.CLEAR_LEARNING) { result ->
