@@ -131,6 +131,8 @@ APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発�
 
 入れた後、osakarukanを開き、画面の案内に沿って有効にする。arm64の端末では、内積命令（dotprod）に対応したCPUが要る。
 
+配布用のAPKの作り方と、署名鍵の作成、控え、復元の手順は、[SIGNING.md](android/SIGNING.md)にある。
+
 テストは、PC用にビルドした変換エンジンで行う。`OSAKARUKAN_BUILD`を指定しなければ、エンジンを使うテストは省かれる。
 
 ```powershell
