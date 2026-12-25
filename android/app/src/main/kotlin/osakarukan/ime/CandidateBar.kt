@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -17,18 +19,35 @@ import android.widget.TextView
 internal class CandidateStyle(private val context: Context) {
     private val isDark = context.resources.configuration.uiMode and
         Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val textColor = if (isDark) Color.WHITE else Color.rgb(0x20, 0x20, 0x20)
+    val textColor = if (isDark) Color.WHITE else Color.rgb(0x20, 0x20, 0x20)
     private val noteColor = if (isDark) Color.LTGRAY else Color.DKGRAY
     private val selectedColor =
         if (isDark) Color.rgb(0x2B, 0x4C, 0x73) else Color.rgb(0xCF, 0xE3, 0xFA)
     private val lineColor = if (isDark) Color.rgb(0x60, 0x60, 0x60) else Color.rgb(0xB0, 0xB0, 0xB0)
     val backColor = if (isDark) Color.rgb(0x26, 0x26, 0x26) else Color.rgb(0xF5, 0xF5, 0xF5)
+    val keyboardColor = if (isDark) Color.rgb(0x18, 0x18, 0x18) else Color.rgb(0xE4, 0xE6, 0xEA)
+    private val keyColor = if (isDark) Color.rgb(0x3C, 0x3C, 0x3C) else Color.WHITE
+    private val specialColor =
+        if (isDark) Color.rgb(0x2A, 0x2A, 0x2A) else Color.rgb(0xCB, 0xCF, 0xD6)
 
     fun pixels(size: Int): Int = (size * context.resources.displayMetrics.density).toInt()
 
     fun frame() = GradientDrawable().apply {
         setColor(backColor)
         setStroke(pixels(1), lineColor)
+    }
+
+    /** 画面キーボードのキーの背景。[isLit]は、Shiftが効いている印。 */
+    fun key(isSpecial: Boolean, isLit: Boolean): Drawable {
+        fun plate(color: Int) = GradientDrawable().apply {
+            cornerRadius = pixels(6).toFloat()
+            setColor(color)
+        }
+        val color = if (isLit) selectedColor else if (isSpecial) specialColor else keyColor
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), plate(selectedColor))
+            addState(intArrayOf(), plate(color))
+        }
     }
 
     fun note(text: String, space: Int): TextView = label(text, noteColor, space)
@@ -41,7 +60,7 @@ internal class CandidateStyle(private val context: Context) {
             label(number + item.text + if (item.learned) " ★" else "", textColor, space).apply {
                 isSelected = index == screen.selected
                 if (isSelected) setBackgroundColor(selectedColor)
-                if (screen.selected != null) setOnClickListener { choose(index) }
+                setOnClickListener { choose(index) }
             }
         }
         val page = if (screen.pages > 1) note("${screen.page + 1}/${screen.pages}", space) else null

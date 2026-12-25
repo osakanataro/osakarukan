@@ -49,14 +49,14 @@ class SettingsActivity : Activity() {
         })
 
         message = note("変換エンジンを読み込んでいます")
-        note("\n使い始めるには、1と2の順に押してください。物理キーボードが必要です。")
+        note("\n使い始めるには、1と2の順に押してください。")
         button("1. osakarukanを有効にする") {
             startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
         }
         button("2. osakarukanに切り替える") {
             getSystemService(InputMethodManager::class.java).showInputMethodPicker()
         }
-        add(EditText(this).apply { hint = "ここで試せます。半角/全角、または Alt+` で日本語入力オン" })
+        add(EditText(this).apply { hint = "ここで試せます。物理キーボードでは、半角/全角か Alt+` で切り替え" })
 
         note("\nキー割り当て")
         styles = add(RadioGroup(this))

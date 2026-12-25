@@ -1,0 +1,152 @@
+package osakarukan.ime
+
+import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.View
+import android.widget.TextView
+import java.time.Duration
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = android.app.Application::class, qualifiers = "w600dp-h960dp")
+class SoftKeyboardTest {
+    private val typed = mutableListOf<String>()
+    private lateinit var keyboard: SoftKeyboard
+
+    @Before
+    fun open() {
+        val context = RuntimeEnvironment.getApplication()
+        keyboard = SoftKeyboard(context, CandidateStyle(context), typed::add)
+        val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        keyboard.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY), free)
+        keyboard.layout(0, 0, WIDTH, keyboard.measuredHeight)
+    }
+
+    private fun key(label: String): View =
+        List(keyboard.childCount, keyboard::getChildAt).first { (it as TextView).text.toString() == label }
+
+    private fun center(label: String) = key(label).let { (it.left + it.right) / 2f to (it.top + it.bottom) / 2f }
+
+    /** 指の動き。[points]は、触れている指すべての位置。[first]は、最初の指の番号。 */
+    private fun touch(action: Int, vararg points: Pair<Float, Float>, index: Int = 0, first: Int = 0) {
+        val now = SystemClock.uptimeMillis()
+        val ids = Array(points.size) { MotionEvent.PointerProperties().apply { id = first + it } }
+        val places = Array(points.size) {
+            MotionEvent.PointerCoords().apply { x = points[it].first; y = points[it].second }
+        }
+        val full = action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
+        val event = MotionEvent.obtain(now, now, full, points.size, ids, places, 0, 0, 1f, 1f, 0, 0, 0, 0)
+        keyboard.dispatchTouchEvent(event)
+        event.recycle()
+    }
+
+    private fun tap(label: String) {
+        val at = center(label)
+        touch(MotionEvent.ACTION_DOWN, at)
+        touch(MotionEvent.ACTION_UP, at)
+    }
+
+    private fun pass(time: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(time))
+
+    @Test
+    fun everyKeyTypesItsOwnName() {
+        for (page in listOf(SoftKeys.LETTERS, SoftKeys.SYMBOLS, SoftKeys.MORE)) {
+            val look = SoftKeys.Look(page = page, isOn = true)
+            for (key in SoftKeys.rows(look).flatten().filter { !it.name.startsWith("@") || it.name == SoftKeys.MODE }) {
+                keyboard.look = look
+                typed.clear()
+                tap(key.label)
+                assertEquals(listOf(key.name), typed)
+            }
+        }
+    }
+
+    @Test
+    fun theWholeAreaBelongsToSomeKey() {
+        // 「a」の左端と、キーの間の隙間
+        touch(MotionEvent.ACTION_DOWN, 0f to center("a").second)
+        touch(MotionEvent.ACTION_UP, 0f to center("a").second)
+        val between = key("q").right + 1f to center("q").second
+        touch(MotionEvent.ACTION_DOWN, between)
+        touch(MotionEvent.ACTION_UP, between)
+        assertEquals(listOf("a", "q"), typed)
+    }
+
+    @Test
+    fun overlappingFingersKeepTheOrder() {
+        val (k, a) = center("k") to center("a")
+        touch(MotionEvent.ACTION_DOWN, k)
+        touch(MotionEvent.ACTION_POINTER_DOWN, k, a, index = 1)
+        assertEquals(listOf("k"), typed)
+        touch(MotionEvent.ACTION_POINTER_UP, k, a, index = 0)
+        touch(MotionEvent.ACTION_UP, a, first = 1)
+        // 先に触れた指は、次の指が触れたときに打ち終わっている
+        assertEquals(listOf("k", "a"), typed)
+    }
+
+    @Test
+    fun shiftWorksOnceAndLocksOnDoubleTap() {
+        tap("⇧")
+        tap("A")
+        tap("a")
+        tap("⇧")
+        tap("⇧")
+        tap("A")
+        tap("B")
+        pass(SoftKeyboard.DOUBLE)
+        tap("⇪")
+        tap("a")
+        assertEquals(listOf("A", "a", "A", "B", "a"), typed)
+    }
+
+    @Test
+    fun backspaceRepeatsWhileHeld() {
+        val at = center("⌫")
+        touch(MotionEvent.ACTION_DOWN, at)
+        pass(SoftKeyboard.REPEAT_AFTER + SoftKeyboard.REPEAT * 2)
+        touch(MotionEvent.ACTION_UP, at)
+        assertEquals(List(3) { "Backspace" }, typed)
+        pass(1000)
+        assertEquals(3, typed.size)
+        tap("⌫")
+        assertEquals(4, typed.size)
+    }
+
+    @Test
+    fun slidingToTheNextKeyTypesOnlyThatKey() {
+        touch(MotionEvent.ACTION_DOWN, center("s"))
+        touch(MotionEvent.ACTION_MOVE, center("d"))
+        touch(MotionEvent.ACTION_UP, center("d"))
+        touch(MotionEvent.ACTION_DOWN, center("s"))
+        touch(MotionEvent.ACTION_CANCEL, center("s"))
+        assertEquals(listOf("d"), typed)
+    }
+
+    @Test
+    fun japaneseCannotBeTurnedOnInPasswords() {
+        keyboard.look = SoftKeys.Look(isAllowed = false)
+        tap("A")
+        assertEquals(emptyList<String>(), typed)
+    }
+
+    @Test
+    fun labelsFollowTheState() {
+        fun labels(look: SoftKeys.Look) = SoftKeys.rows(look).flatten().associate { it.name to it.label }
+        val idle = labels(SoftKeys.Look(isOn = true, action = "検索"))
+        assertEquals(listOf("検索", "空白", "あ", "、"), listOf("Enter", "Space", SoftKeys.MODE, ",").map(idle::get))
+        val busy = labels(SoftKeys.Look(isOn = true, isComposing = true, action = "検索"))
+        assertEquals(listOf("確定", "変換"), listOf("Enter", "Space").map(busy::get))
+    }
+
+    private companion object {
+        const val WIDTH = 600
+    }
+}

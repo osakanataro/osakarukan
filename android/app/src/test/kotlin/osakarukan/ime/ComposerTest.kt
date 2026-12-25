@@ -89,6 +89,22 @@ class ComposerTest {
         assertEquals(4, Selection.getSelectionEnd(editor.text))
     }
 
+    /** 画面キーボードで、予測の候補に触れたとき。どのキー割り当てでも同じ。 */
+    @Test
+    fun predictionsCanBeChosenByTouch() {
+        for (style in listOf("ms-ime", "atok", "google")) {
+            manage(Protocol.set(Preferences(style, learning = false, prediction = true)))
+            editor.setText("")
+            composer.reset()
+            type("arigatou")
+            val wanted = screen!!.candidates[1].text
+            assertTrue(composer.press("Tab"))
+            assertTrue(composer.press("2"))
+            assertEquals(style, wanted, text)
+            assertEquals("", composing)
+        }
+    }
+
     @Test
     fun escapeRemovesEverythingTyped() {
         type("kanji")

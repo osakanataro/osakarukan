@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">osakarukan</string>
-    <string name="japanese">日本語（物理キーボード）</string>
+    <string name="japanese">日本語</string>
     <string name="settings">osakarukan の設定</string>
     <string name="learned">学習した語</string>
     <string name="words">ユーザー辞書</string>

@@ -11,16 +11,19 @@ import android.view.View
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import android.view.inputmethod.InputMethodManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.TextView
 
-/** 物理キーボードでの日本語入力。画面のキーボードは持たない。 */
+/** 物理キーボードと画面キーボードでの日本語入力。 */
 class ImeService : InputMethodService() {
     private val main = Handler(Looper.getMainLooper())
     private val composer = Composer(Host::request, { currentInputConnection }, ::show)
     private var area: CandidateArea? = null
+    private var panel: SoftPanel? = null
+
+    /** 画面キーボードを初めて出したときに、日本語入力をオンにした。 */
+    private var hasTurnedOn = false
+
+    /** 今、画面に出している候補など。 */
+    private var screen: Screen? = null
 
     /** アプリが知らせた文字の位置。知らせないアプリでは`null`のまま。 */
     private var anchor: CursorAnchorInfo? = null
@@ -43,7 +46,7 @@ class ImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        Host.load(this)
+        Host.load(this) { if (isInputViewShown) turnOnOnce() }
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
@@ -93,18 +96,79 @@ class ImeService : InputMethodService() {
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
         val isPlain = !isOn && key?.length == 1
         if (key != null && !isPlain && isAllowed && Host.state == Host.State.READY) {
-            // エンジンを読み込み直した後でも、記録しない指定が必ず先に伝わるようにする
-            Engine.setPrivate(isPrivate)
-            Trace.beginSection("osakarukan key")
-            val isUsed = composer.press(key)
-            Trace.endSection()
-            Host.afterKey()
-            if (isUsed) {
+            if (send(key)) {
                 held += code
                 return true
             }
         }
         return super.onKeyDown(code, event)
+    }
+
+    /** キーを変換エンジンに送る。アプリに渡すキーなら`false`。 */
+    private fun send(key: String): Boolean {
+        // エンジンを読み込み直した後でも、記録しない指定が必ず先に伝わるようにする
+        Engine.setPrivate(isPrivate)
+        Trace.beginSection("osakarukan key")
+        val isUsed = composer.press(key)
+        Trace.endSection()
+        Host.afterKey()
+        return isUsed
+    }
+
+    /** 触れた候補を選ぶ。予測は、選んでいる状態にしてから番号で確定する。 */
+    private fun choose(index: Int) {
+        if (Host.state != Host.State.READY) return
+        if (screen?.selected == null) send("Tab")
+        send("${index + 1}")
+    }
+
+    /** 画面キーボードのキー。 */
+    private fun type(name: String) {
+        val isReady = isAllowed && Host.state == Host.State.READY
+        if (name == SoftKeys.MODE) {
+            if (isReady) send("Zenkaku")
+        } else if (!isReady || !isOn || !send(name)) {
+            pass(name)
+        }
+    }
+
+    /** 画面キーボードのキーを、アプリに直接渡す。 */
+    private fun pass(name: String) {
+        when (name) {
+            "Backspace" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+            "Left" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+            "Right" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+            "Enter" -> if (!sendDefaultEditorAction(true)) sendKeyChar('\n')
+            "Space" -> currentInputConnection?.commitText(" ", 1)
+            else -> currentInputConnection?.commitText(name, 1)
+        }
+    }
+
+    private fun turnOnOnce() {
+        if (hasTurnedOn || !isAllowed || Host.state != Host.State.READY) return
+        hasTurnedOn = true
+        send("ImeOn")
+    }
+
+    override fun onStartInputView(attribute: EditorInfo, restarting: Boolean) {
+        super.onStartInputView(attribute, restarting)
+        area?.isFull = false
+        turnOnOnce()
+        val keyboard = panel?.keyboard ?: return
+        val isNumber = when (attribute.inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> true
+            else -> false
+        }
+        val hasAction = attribute.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0 &&
+            attribute.imeOptions and EditorInfo.IME_MASK_ACTION > EditorInfo.IME_ACTION_NONE
+        val action = attribute.actionLabel ?: if (hasAction) getTextForImeAction(attribute.imeOptions) else null
+        keyboard.look = keyboard.look.copy(
+            page = if (restarting) keyboard.look.page else if (isNumber) SoftKeys.SYMBOLS else SoftKeys.LETTERS,
+            shift = if (restarting) keyboard.look.shift else SoftKeys.Shift.OFF,
+            isOn = isOn && isAllowed,
+            isAllowed = isAllowed,
+            action = action?.toString() ?: "改行",
+        )
     }
 
     override fun onKeyUp(code: Int, event: KeyEvent): Boolean =
@@ -113,27 +177,15 @@ class ImeService : InputMethodService() {
     override fun onEvaluateFullscreenMode() = false
 
     override fun onCreateCandidatesView(): View =
-        CandidateArea(this) { index -> composer.press("${index + 1}") }.also {
+        CandidateArea(this, ::choose).also {
             it.anchor = anchor
             it.isFull = !onEvaluateInputViewShown()
             area = it
         }
 
-    /** 物理キーボードがないときに出す案内。 */
-    override fun onCreateInputView(): View = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        val space = (16 * resources.displayMetrics.density).toInt()
-        setPadding(space, space, space, space)
-        val note = TextView(context)
-        note.text = "osakarukanは、今は物理キーボード専用です。"
-        addView(note)
-        val button = Button(context)
-        button.text = "ほかのキーボードに切り替える"
-        button.setOnClickListener {
-            getSystemService(InputMethodManager::class.java).showInputMethodPicker()
-        }
-        addView(button)
-    }
+    /** 物理キーボードがないときに出す。 */
+    override fun onCreateInputView(): View =
+        SoftPanel(this, ::choose, ::type).also { panel = it }
 
     /**
      * 下端の帯は、アプリの入力欄に重ならないように場所を空けてもらう。
@@ -155,9 +207,14 @@ class ImeService : InputMethodService() {
     }
 
     private fun show(screen: Screen) {
+        this.screen = screen
         main.removeCallbacks(hideBar)
         val hasSwitched = screen.on != isOn
         isOn = screen.on
+        if (onEvaluateInputViewShown()) {
+            panel?.show(if (isAllowed) screen else screen.copy(on = false))
+            return
+        }
         if (screen.candidates.isNotEmpty()) {
             showBar { it.show(screen) }
         } else if (hasSwitched && isAllowed && screen.parts.isEmpty()) {
@@ -183,8 +240,7 @@ class ImeService : InputMethodService() {
         isBarShown = true
         setCandidatesViewShown(true)
         area?.let {
-            // 物理キーボードがなく、案内を出しているときは、その上に帯だけを出す
-            it.isFull = !onEvaluateInputViewShown()
+            it.isFull = true
             fill(it)
         }
         if (area?.isShown != true) restoreFrame()

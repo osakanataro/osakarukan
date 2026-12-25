@@ -1,0 +1,81 @@
+package osakarukan.ime
+
+/**
+ * 画面キーボードのキー。
+ *
+ * [name]は、変換エンジンに送る名前か、[SoftKeys]にある画面キーボードだけの操作。
+ */
+internal data class SoftKey(val name: String, val label: String, val width: Float = 1f) {
+    /** 押し続けると繰り返す。 */
+    val repeats: Boolean get() = name in REPEATED
+
+    /** 文字を打つキー。 */
+    val isCharacter: Boolean get() = name.codePointCount(0, name.length) == 1
+
+    private companion object {
+        val REPEATED = setOf("Backspace", "Left", "Right")
+    }
+}
+
+/** 英字配列（QWERTY）の画面キーボードの並び。 */
+internal object SoftKeys {
+    const val SHIFT = "@shift"
+    const val LETTERS = "@letters"
+    const val SYMBOLS = "@symbols"
+    const val MORE = "@more"
+
+    /** 日本語入力のオンとオフ。 */
+    const val MODE = "@mode"
+
+    enum class Shift { OFF, ONCE, LOCKED }
+
+    /** 並びを決めるもの。 */
+    data class Look(
+        val page: String = LETTERS,
+        val shift: Shift = Shift.OFF,
+        val isOn: Boolean = false,
+        /** 日本語を入力できる欄か。 */
+        val isAllowed: Boolean = true,
+        /** 未確定の文字がある。 */
+        val isComposing: Boolean = false,
+        /** 未確定の文字がないときの、Enterの働き。 */
+        val action: String = "改行",
+    )
+
+    fun rows(look: Look): List<List<SoftKey>> = when (look.page) {
+        SYMBOLS -> listOf(
+            characters("1234567890"),
+            characters("@#&_():;\"'"),
+            sides(SoftKey(MORE, "他"), "!?/*+=%"),
+        )
+        MORE -> listOf(
+            characters("~`|\\^{}[]$"),
+            characters("<>¥「」・…〜※々"),
+            sides(SoftKey(SYMBOLS, "123"), "→←↑↓○×△"),
+        )
+        else -> listOf(
+            letters("qwertyuiop", look),
+            letters("asdfghjkl", look) + SoftKey("-", if (look.isOn) "ー" else "-"),
+            sides(SoftKey(SHIFT, if (look.shift == Shift.LOCKED) "⇪" else "⇧"), "zxcvbnm", look),
+        )
+    } + listOf(bottom(look))
+
+    private fun characters(text: String) = text.map { SoftKey("$it", "$it") }
+
+    private fun letters(text: String, look: Look) =
+        characters(if (look.shift == Shift.OFF) text else text.uppercase())
+
+    private fun sides(first: SoftKey, middle: String, look: Look = Look()) =
+        listOf(first.copy(width = 1.5f)) + letters(middle, look) + SoftKey("Backspace", "⌫", 1.5f)
+
+    private fun bottom(look: Look) = listOf(
+        if (look.page == LETTERS) SoftKey(SYMBOLS, "123", 1.3f) else SoftKey(LETTERS, "ABC", 1.3f),
+        SoftKey(MODE, if (look.isOn) "あ" else "A", 1.2f),
+        SoftKey(",", if (look.isOn) "、" else ","),
+        SoftKey("Space", if (look.isComposing) "変換" else "空白", 2.5f),
+        SoftKey(".", if (look.isOn) "。" else "."),
+        SoftKey("Left", "◀", 0.9f),
+        SoftKey("Right", "▶", 0.9f),
+        SoftKey("Enter", if (look.isComposing) "確定" else look.action, 1.5f),
+    )
+}
