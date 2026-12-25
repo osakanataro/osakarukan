@@ -5,7 +5,13 @@ package osakarukan.ime
  *
  * [name]は、変換エンジンに送る名前か、[SoftKeys]にある画面キーボードだけの操作。
  */
-internal data class SoftKey(val name: String, val label: String, val width: Float = 1f) {
+internal data class SoftKey(
+    val name: String,
+    val label: String,
+    val width: Float = 1f,
+    /** 長押しで選べるほかの文字。先頭のものが、はじめに選ばれている。 */
+    val choices: List<SoftKey> = emptyList(),
+) {
     /** 押し続けると繰り返す。 */
     val repeats: Boolean get() = name in REPEATED
 
@@ -32,6 +38,9 @@ internal object SoftKeys {
 
     /** 日本語入力のオンとオフ。 */
     const val MODE = "@mode"
+
+    /** 日本語の「。」の長押しで選ぶもの。 */
+    private val MARKS = listOf(SoftKey("!", "！"), SoftKey("?", "？"))
 
     enum class Shift { OFF, ONCE, LOCKED }
 
@@ -79,7 +88,7 @@ internal object SoftKeys {
         SoftKey(MODE, if (look.isOn) "あ" else "A", 1.2f),
         SoftKey(",", if (look.isOn) "、" else ","),
         SoftKey("Space", if (look.isComposing) "変換" else "空白", 2.5f),
-        SoftKey(".", if (look.isOn) "。" else "."),
+        if (look.isOn) SoftKey(".", "。", choices = MARKS) else SoftKey(".", "."),
         SoftKey("Left", "◀", 0.9f),
         SoftKey("Right", "▶", 0.9f),
         SoftKey("Enter", if (look.isComposing) "確定" else look.action, 1.5f),

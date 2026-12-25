@@ -123,6 +123,49 @@ class SoftKeyboardTest {
     }
 
     @Test
+    fun holdingThePeriodOffersOtherMarks() {
+        keyboard.look = SoftKeys.Look(isOn = true)
+        val at = center("。")
+        /** 長押ししてから、横に[moves]の順に動かして離し、打たれたものを返す。 */
+        fun hold(vararg moves: Float): List<String> {
+            typed.clear()
+            touch(MotionEvent.ACTION_DOWN, at)
+            pass(SoftKeyboard.REPEAT_AFTER)
+            assertEquals(emptyList<String>(), typed)
+            for (move in moves) touch(MotionEvent.ACTION_MOVE, at.first + move to at.second)
+            touch(MotionEvent.ACTION_UP, at.first + (moves.lastOrNull() ?: 0f) to at.second)
+            return typed.toList()
+        }
+        val step = maxOf(key("。").width, 48).toFloat()
+        assertEquals(listOf("!"), hold())
+        assertEquals(listOf("?"), hold(step))
+        assertEquals(listOf("!"), hold(step, 0f))
+        // 大きく外して離すと、何も打たない
+        assertEquals(emptyList<String>(), hold(-3 * step))
+        // 取り消された後と、短く押したときは、いつもどおり
+        touch(MotionEvent.ACTION_DOWN, at)
+        pass(SoftKeyboard.REPEAT_AFTER)
+        touch(MotionEvent.ACTION_CANCEL, at)
+        tap("。")
+        assertEquals(listOf("."), typed)
+        // 次のキーに触れたら、選んでいたものを先に打つ
+        typed.clear()
+        touch(MotionEvent.ACTION_DOWN, at)
+        pass(SoftKeyboard.REPEAT_AFTER)
+        touch(MotionEvent.ACTION_POINTER_DOWN, at, center("a"), index = 1)
+        touch(MotionEvent.ACTION_POINTER_UP, at, center("a"), index = 0)
+        touch(MotionEvent.ACTION_UP, center("a"), first = 1)
+        assertEquals(listOf("!", "a"), typed)
+        // 日本語入力がオフの間は、ふつうの「.」のまま
+        keyboard.look = SoftKeys.Look()
+        typed.clear()
+        touch(MotionEvent.ACTION_DOWN, center("."))
+        pass(1000)
+        touch(MotionEvent.ACTION_UP, center("."))
+        assertEquals(listOf("."), typed)
+    }
+
+    @Test
     fun slidingToTheNextKeyTypesOnlyThatKey() {
         touch(MotionEvent.ACTION_DOWN, center("s"))
         touch(MotionEvent.ACTION_MOVE, center("d"))

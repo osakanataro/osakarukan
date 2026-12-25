@@ -50,6 +50,12 @@ internal class CandidateStyle(private val context: Context) {
         }
     }
 
+    /** 長押しで選ぶ文字の背景。下のキーと見分けられるように、枠を付ける。 */
+    fun choice(isChosen: Boolean) = GradientDrawable().apply {
+        setColor(if (isChosen) selectedColor else backColor)
+        setStroke(pixels(1), lineColor)
+    }
+
     fun note(text: String, space: Int): TextView = label(text, noteColor, space)
 
     /** 候補と、あればページ番号。 */

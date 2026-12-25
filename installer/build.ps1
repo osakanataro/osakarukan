@@ -21,10 +21,10 @@ Invoke-Checked cargo @('build', '--release', '-p', 'osakarukan-server', '-p', 'o
 $env:CARGO_ENCODED_RUSTFLAGS, $env:CL = $before
 
 foreach ($name in 'osakarukan-server.exe', 'osakarukan.dll', 'osakarukan-settings.exe') {
-    $bytes = [IO.File]::ReadAllBytes("$target\release\$name")
-    foreach ($encoding in [Text.Encoding]::GetEncoding(28591), [Text.Encoding]::Unicode) {
-        $text = $encoding.GetString($bytes).Replace('/', '\')
-        if ($text.IndexOf($HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "ビルドしたPCのフォルダー名が残っています：$name" }
+    # 1バイトを1文字として読み、UTF-8とUTF-16のどちらの形でも探す
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$target\release\$name")).Replace('/', '\')
+    foreach ($folder in $HOME, ($HOME.ToCharArray() -join "`0")) {
+        if ($text.IndexOf($folder, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "ビルドしたPCのフォルダー名が残っています：$name" }
     }
 }
 

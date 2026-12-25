@@ -18,6 +18,7 @@ import osakarukan.ime.SoftKeys.Shift
  * 画面キーボード。[press]に、[SoftKey.name]と、触れた場所の近くにあったほかの文字のキーを渡す。
  *
  * 指を離したときに打つ。離す前に次のキーに触れたら、前のキーを先に打つ。
+ * ほかの文字も打てるキーは、長押しで選ぶものを出し、指を横に動かして選ぶ。
  */
 @SuppressLint("ViewConstructor")
 internal class SoftKeyboard(
@@ -41,6 +42,10 @@ internal class SoftKeyboard(
     private var pointer = -1
     private var hasRepeated = false
 
+    /** 長押しで出した、選べる文字。キーの上に重ねる。 */
+    private var choices = emptyList<KeyView>()
+    private var chosen: KeyView? = null
+
     /** 最後に触れた位置。 */
     private var touchX = 0f
     private var touchY = 0f
@@ -61,6 +66,8 @@ internal class SoftKeyboard(
             main.postDelayed(this, REPEAT)
         }
     }
+
+    private val open = Runnable { active?.let(::open) }
 
     init {
         setBackgroundColor(style.keyboardColor)
@@ -169,6 +176,7 @@ internal class SoftKeyboard(
         hasRepeated = false
         view.isPressed = true
         if (view.key.repeats) main.postDelayed(repeat, REPEAT_AFTER)
+        if (view.key.choices.isNotEmpty()) main.postDelayed(open, REPEAT_AFTER)
     }
 
     /** 指が隣のキーに動いたら、そのキーに移る。 */
@@ -177,11 +185,46 @@ internal class SoftKeyboard(
         val now = active ?: return
         if (index < 0) return
         aim(event, index)
+        if (choices.isNotEmpty()) return choose()
         val next = find(touchX, touchY)
         if (next === now || next == null || !next.isEnabled || hasRepeated) return
         val id = pointer
         release()
         begin(next, id)
+    }
+
+    /** [view]の1つ上の段に、選べる文字を並べる。画面の端からはみ出さないようにする。 */
+    private fun open(view: KeyView) {
+        val size = maxOf(view.width, style.pixels(MIN_CHOICE))
+        val whole = size * view.key.choices.size
+        val left = ((view.left + view.right - size) / 2).coerceIn(0, (width - whole).coerceAtLeast(0))
+        val bottom = view.top - style.pixels(GAP)
+        choices = view.key.choices.mapIndexed { index, key ->
+            KeyView(key).also {
+                fill(it, key)
+                it.measure(
+                    MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(view.height, MeasureSpec.EXACTLY),
+                )
+                it.layout(left + index * size, bottom - view.height, left + (index + 1) * size, bottom)
+                overlay.add(it)
+            }
+        }
+        light(choices.first())
+    }
+
+    /** 指の横の位置にある文字を選ぶ。左右に大きく外れたら、何も選ばない。 */
+    private fun choose() {
+        val size = choices.first().width
+        val from = choices.first().left
+        val index = Math.floorDiv((touchX - from).toInt(), size)
+        light(if (index < -1 || index > choices.size) null else choices[index.coerceIn(choices.indices)])
+    }
+
+    private fun light(view: KeyView?) {
+        if (chosen === view) return
+        chosen = view
+        for (item in choices) item.background = style.choice(item === view)
     }
 
     private fun aim(event: MotionEvent, index: Int) {
@@ -212,12 +255,21 @@ internal class SoftKeyboard(
     private fun finish() {
         val key = active?.key
         val isDone = hasRepeated
+        val (hasChoices, choice) = choices.isNotEmpty() to chosen?.key
         release()
-        if (key != null && !isDone) type(key, near(key))
+        if (hasChoices) {
+            choice?.let { type(it, emptyList()) }
+        } else if (key != null && !isDone) {
+            type(key, near(key))
+        }
     }
 
     private fun release() {
         main.removeCallbacks(repeat)
+        main.removeCallbacks(open)
+        choices.forEach(overlay::remove)
+        choices = emptyList()
+        chosen = null
         active?.isPressed = false
         active = null
         pointer = -1
@@ -261,6 +313,9 @@ internal class SoftKeyboard(
         /** 横幅の上限（dp）。 */
         const val MAX_WIDTH = 960
         private const val GAP = 3
+
+        /** 長押しで選ぶ文字の幅の下限（dp）。 */
+        private const val MIN_CHOICE = 48
         private const val KEYS_IN_ROW = 10f
 
         /** 押し間違いの費用。変換エンジンの辞書と同じ尺度（-500・log 確率）。ばらつきは、キーの幅の0.35倍とみなす。 */
