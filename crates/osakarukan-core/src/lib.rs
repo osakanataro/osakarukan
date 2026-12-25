@@ -6,13 +6,15 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use karukan_engine::{Dictionary, KanaKanjiConverter, ModelSource, hiragana_to_katakana};
+use karukan_engine::{KanaKanjiConverter, ModelSource, hiragana_to_katakana};
 
+use crate::dictionary::Dictionary;
 use crate::llm::Llm;
 
 pub use karukan_engine::RomajiConverter;
 
 mod align;
+pub mod dictionary;
 pub mod engine;
 mod file;
 pub mod input;
@@ -68,7 +70,7 @@ impl Converter {
         let model =
             KanaKanjiConverter::from_source(&source, "local").context("モデルを読み込めません")?;
         let dict = dict
-            .map(|path| Dictionary::load_auto(path).context("辞書を読み込めません"))
+            .map(|path| Dictionary::open(path).context("辞書を読み込めません"))
             .transpose()?;
         Ok(Self {
             model: Box::new(model),

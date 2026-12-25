@@ -9,7 +9,7 @@ description = "変換用辞書の作成と比較"
 [dependencies]
 anyhow.workspace = true
 karukan-engine.workspace = true
-serde_json = "1"
+osakarukan-core.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -389,11 +389,6 @@ impl Dictionary {
         })
     }
 
-    /// All entries, sorted by reading.
-    pub fn entries(&self) -> &[DictEntry] {
-        &self.entries
-    }
-
     /// Write all entries in the dictionary to `writer` (for inspection/debugging).
     ///
     /// Each line is tab-separated: `reading\tsurface\tscore`.

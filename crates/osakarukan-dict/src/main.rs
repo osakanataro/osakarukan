@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use karukan_engine::dict::parse_sudachi_csvs;
-use karukan_engine::{Dictionary, hiragana_to_katakana, katakana_to_hiragana};
+use karukan_engine::{hiragana_to_katakana, katakana_to_hiragana};
+use osakarukan_core::dictionary::Dictionary;
 
 const USAGE: &str = "使い方:
   osakarukan-dict mozc <出力> <dictionary00.txt ...>
@@ -80,23 +81,16 @@ fn read_mozc(paths: &[PathBuf]) -> Result<Words> {
 fn build(words: Words, output: &Path) -> Result<()> {
     let pairs: usize = words.values().map(HashMap::len).sum();
     println!("読み {}、読みと表記の組 {pairs}", words.len());
-    let entries: Vec<_> = words
-        .into_iter()
-        .map(|(reading, surfaces)| {
-            let mut surfaces: Vec<_> = surfaces.into_iter().collect();
-            surfaces.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-            let candidates: Vec<_> = surfaces
-                .into_iter()
-                .map(|(surface, score)| serde_json::json!({"surface": surface, "score": score}))
-                .collect();
-            serde_json::json!({"reading": reading, "candidates": candidates})
+    let mut words: Vec<_> = words
+        .iter()
+        .flat_map(|(reading, surfaces)| {
+            let words = surfaces.iter();
+            words.map(move |(surface, cost)| (reading.as_str(), surface.as_str(), *cost))
         })
         .collect();
-    let json = output.with_extension("tmp.json");
-    serde_json::to_writer(BufWriter::new(File::create(&json)?), &entries)?;
-    let built = Dictionary::build_from_json(&json).and_then(|dict| dict.save(output));
-    std::fs::remove_file(&json)?;
-    built?;
+    // 費用が同じ表記の順を、作るたびに変えない
+    words.sort_unstable();
+    Dictionary::build(words)?.save(output)?;
     println!(
         "{:.1}MB",
         std::fs::metadata(output)?.len() as f64 / 1_000_000.0
@@ -107,7 +101,7 @@ fn build(words: Words, output: &Path) -> Result<()> {
 /// 読み込み時間、検索時間、期待する表記の順位を調べる。
 fn check(dict: &Path, words: &Path) -> Result<()> {
     let started = Instant::now();
-    let dict = Dictionary::load(dict)?;
+    let dict = Dictionary::open(dict)?;
     println!("読み込み {:.0}ms", started.elapsed().as_secs_f64() * 1000.0);
 
     let text = std::fs::read_to_string(words)?;
@@ -120,9 +114,9 @@ fn check(dict: &Path, words: &Path) -> Result<()> {
             bail!("TSVは、分類、読み、表記の3列にしてください");
         };
         let started = Instant::now();
-        let hit = dict.exact_match_search(reading);
+        let hit = dict.exact(reading);
         looked_up += started.elapsed().as_secs_f64() * 1_000_000.0;
-        let rank = hit.and_then(|hit| hit.candidates.iter().position(|c| c.surface == surface));
+        let rank = hit.and_then(|hit| hit.words().position(|c| c.surface == surface));
         if rank.is_none() {
             missing.push(surface);
         }
@@ -170,9 +164,9 @@ mod tests {
         std::fs::write(&source, lines).unwrap();
         let output = dir.path().join("out.dict");
         build(read_mozc(&[source]).unwrap(), &output).unwrap();
-        let dict = Dictionary::load(&output).unwrap();
-        let hit = dict.exact_match_search("かんじ").unwrap();
-        let surfaces: Vec<_> = hit.candidates.iter().map(|c| c.surface.as_str()).collect();
+        let dict = Dictionary::open(&output).unwrap();
+        let hit = dict.exact("かんじ").unwrap();
+        let surfaces: Vec<_> = hit.words().map(|word| word.surface).collect();
         assert_eq!(surfaces, ["漢字", "幹事"]);
     }
 }

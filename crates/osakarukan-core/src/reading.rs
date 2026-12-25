@@ -3,9 +3,11 @@
 //! 逆引きの索引は持たず、使うたびに辞書を1回だけ端から調べる。めったに行わない操作の
 //! ために、メモリーを使い続けないようにする。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use karukan_engine::{Dictionary, katakana_to_hiragana};
+use karukan_engine::katakana_to_hiragana;
+
+use crate::dictionary::Dictionary;
 
 /// 辞書で探す語の長さの上限。
 const MAX_WORD: usize = 12;
@@ -73,14 +75,19 @@ fn words_in<'a>(
             }
         }
     }
-    let first: HashSet<char> = words.keys().filter_map(|w| w.chars().next()).collect();
-    for entry in dictionary.map(Dictionary::entries).unwrap_or_default() {
-        for candidate in &entry.candidates {
-            let is_near = candidate.surface.chars().next();
-            if is_near.is_some_and(|c| first.contains(&c))
-                && let Some(readings) = words.get_mut(&candidate.surface)
-            {
-                readings.push((&entry.reading, candidate.score));
+    // 表記の3バイト目は、ほとんどの文字で散らばるので、関係のない語を速く除ける
+    let mark = |surface: &[u8]| surface.get(2).copied().unwrap_or_default();
+    let mut marks = [false; 256];
+    for word in words.keys() {
+        marks[usize::from(mark(word.as_bytes()))] = true;
+    }
+    let Some(dictionary) = dictionary else {
+        return words;
+    };
+    for entry in dictionary.with_surface(|surface| marks[usize::from(mark(surface))]) {
+        for word in entry.words() {
+            if let Some(readings) = words.get_mut(word.surface) {
+                readings.push((entry.reading, word.cost));
             }
         }
     }

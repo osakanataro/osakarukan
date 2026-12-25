@@ -1,6 +1,8 @@
 //! 読みと変換結果を突き合わせ、単語に分けて文節にまとめる。
 
-use karukan_engine::{Dictionary, katakana_to_hiragana};
+use karukan_engine::katakana_to_hiragana;
+
+use crate::dictionary::Dictionary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
@@ -59,13 +61,12 @@ pub(crate) fn align(
         let words: Vec<(usize, Vec<char>)> = dictionary
             .map(|dictionary| {
                 dictionary
-                    .common_prefix_search(&rest)
+                    .prefixes_of(&rest)
                     .into_iter()
                     .flat_map(|hit| {
                         let length = hit.reading.chars().count();
-                        hit.candidates
-                            .iter()
-                            .map(move |c| (length, c.surface.chars().collect()))
+                        hit.words()
+                            .map(move |word| (length, word.surface.chars().collect()))
                     })
                     .collect()
             })
@@ -231,11 +232,12 @@ pub(crate) mod tests {
 
     /// 「読み 表記」を並べた小さな辞書。
     pub(crate) fn dictionary(words: &[(&str, &str)]) -> Dictionary {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("dict.tsv");
-        let lines: Vec<_> = words.iter().map(|(r, s)| format!("{r}\t{s}")).collect();
-        std::fs::write(&path, lines.join("\n")).unwrap();
-        Dictionary::load_auto(&path).unwrap()
+        Dictionary::build(
+            words
+                .iter()
+                .map(|(reading, surface)| (*reading, *surface, 0)),
+        )
+        .unwrap()
     }
 
     fn split(reading: &str, surface: &str, words: &[(&str, &str)]) -> Vec<String> {

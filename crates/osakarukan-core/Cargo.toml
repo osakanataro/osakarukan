@@ -9,6 +9,7 @@ description = "WindowsとAndroidで共通に使う変換エンジン"
 [dependencies]
 anyhow.workspace = true
 karukan-engine.workspace = true
+memmap2 = "0.9"
 rusqlite = { version = "0.44.0", features = ["bundled", "serialize"] }
 
 [target."cfg(windows)".dependencies]

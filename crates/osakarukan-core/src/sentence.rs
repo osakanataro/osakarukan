@@ -1,9 +1,9 @@
 //! 文の変換：文節に分け、登録語と学習した語を文の中でも使う。
 
 use anyhow::Result;
-use karukan_engine::Dictionary;
 
 use crate::align::{Kind, Token, align, clauses};
+use crate::dictionary::Dictionary;
 use crate::learning::{Clause, Learning};
 use crate::user_dictionary::UserDictionary;
 use crate::{Extra, Source};
@@ -160,8 +160,8 @@ impl Sentences<'_> {
 
     fn dictionary_words(&self, reading: &str) -> Vec<String> {
         self.dictionary
-            .and_then(|dictionary| dictionary.exact_match_search(reading))
-            .map(|hit| hit.candidates.iter().map(|c| c.surface.clone()).collect())
+            .and_then(|dictionary| dictionary.exact(reading))
+            .map(|hit| hit.words().map(|word| word.surface.to_string()).collect())
             .unwrap_or_default()
     }
 

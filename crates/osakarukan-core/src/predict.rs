@@ -3,9 +3,9 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use karukan_engine::Dictionary;
 
 use crate::Source;
+use crate::dictionary::Dictionary;
 use crate::learning::Learning;
 use crate::user_dictionary::UserDictionary;
 
@@ -64,13 +64,11 @@ pub(crate) fn search(
         // 重複を除いた後でも足りるように、多めに取る
         let matches = if typed < DICTIONARY_MIN_CHARS {
             Vec::new()
-        } else if expansions.is_empty() {
-            dictionary.predictive_search(text, limit * 3)
         } else {
-            dictionary.predictive_search_expanded(text, expansions, limit * 3)
+            dictionary.complete(text, expansions, limit * 3)
         };
         for hit in matches {
-            let surface = hit.candidate.surface.clone();
+            let surface = hit.surface.to_string();
             found.push((hit.reading.to_string(), surface, Source::Dictionary));
         }
     }
@@ -106,14 +104,12 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let dir = TempDir::new().unwrap();
-            let json = dir.path().join("dict.json");
-            std::fs::write(
-                &json,
-                r#"[{"reading":"かい","candidates":[{"surface":"回","score":10}]},
-                    {"reading":"かいぎ","candidates":[{"surface":"会議","score":10},{"surface":"懐疑","score":900}]},
-                    {"reading":"かいしゃ","candidates":[{"surface":"会社","score":10}]}]"#,
-            )
-            .unwrap();
+            let words = [
+                ("かい", "回", 10),
+                ("かいぎ", "会議", 10),
+                ("かいぎ", "懐疑", 900),
+                ("かいしゃ", "会社", 10),
+            ];
             let mut learning =
                 Learning::open(&dir.path().join("l"), default_protector(), 100).unwrap();
             learning
@@ -125,7 +121,7 @@ mod tests {
             Self {
                 learning,
                 user,
-                dictionary: Dictionary::build_from_json(&json).unwrap(),
+                dictionary: Dictionary::build(words).unwrap(),
                 _dir: dir,
             }
         }
