@@ -5,6 +5,7 @@ use karukan_engine::RomajiConverter;
 
 use crate::learning::{Clause, Learning};
 use crate::predict::{self, Prediction, Words};
+use crate::revision::Slip;
 use crate::sentence::{self, Segment, Sentences};
 use crate::touch::{self, Near};
 use crate::user_dictionary::UserDictionary;
@@ -161,6 +162,14 @@ impl Engine {
         };
         learning.record(clauses, private)?;
         Ok(learning.can_disable_last())
+    }
+
+    /// 打ち直しから分かった打ち間違いを記録する。変換と予測には使わない。
+    pub(crate) fn record_slips(&mut self, slips: &[Slip], private: bool) -> Result<()> {
+        match &mut self.learning {
+            Some(learning) => learning.record_slips(slips, private),
+            None => Ok(()),
+        }
     }
 
     /// 学習による候補を無効にする。助詞などを除いて覚えた語も対象。

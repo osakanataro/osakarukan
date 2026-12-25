@@ -113,6 +113,28 @@ class ListActivityTest {
         assertEquals("登録しました", screen.status())
     }
 
+    @Test
+    fun revisionsShowTheTendencyAndLikelyFixes() {
+        val screen = Robolectric.buildActivity(RevisionsActivity::class.java).setup().get()
+        settle()
+        assertEquals("まだ記録がありません\n0件", screen.status())
+        learn()
+        fun press(vararg keys: String) = keys.forEach { Engine.request(Protocol.press(it)) }
+        repeat(2) { press("k", "a", "i", "g", "u", "Backspace", "g", "i", "Enter") }
+        press("k", "a", "i", "g", "i", "i", "Backspace", "Enter")
+
+        screen.fill(ListActivity.SEARCH, "u")
+        settle()
+        val item = screen.rows().single() as Revision
+        assertEquals(listOf<Any>("gu", "gi", 2, true), listOf(item.typed, item.meant, item.count, item.isLikely))
+        screen.fill(ListActivity.SEARCH, "")
+        settle()
+        assertEquals(2, screen.rows().size)
+        assertEquals("全部で3回：隣のキー 2回（66%）、余分なキー 1回（33%）\n2件", screen.status())
+        ask(Protocol.CLEAR_LEARNING)
+        assertEquals(0, Protocol.revisions(ask(Protocol.revisions(""))).total)
+    }
+
     /** ウィンドウの大きさを変えても、書きかけの語が消えない。 */
     @Test
     fun resizingKeepsWhatWasTyped() {

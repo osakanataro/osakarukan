@@ -1,4 +1,4 @@
-//! 画面。「全般」「学習」「ユーザー辞書」の3つのタブがある。
+//! 画面。「全般」「学習」「ユーザー辞書」「打ち直し」の4つのタブがある。
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -61,6 +61,8 @@ const SURFACE: u16 = 304;
 const NOTE: u16 = 305;
 const ADD: u16 = 306;
 const REMOVE: u16 = 307;
+const KINDS: u16 = 401;
+const REVISIONS: u16 = 402;
 const LABEL: u16 = 900;
 const MESSAGE: u16 = 901;
 
@@ -208,7 +210,10 @@ impl Window {
             WS_TABSTOP.0,
             (10, 10, 600, 420),
         )?;
-        for (index, name) in ["全般", "学習", "ユーザー辞書"].into_iter().enumerate() {
+        for (index, name) in ["全般", "学習", "ユーザー辞書", "打ち直し"]
+            .into_iter()
+            .enumerate()
+        {
             let mut name = wide(name);
             let item = TCITEMW {
                 mask: TCIF_TEXT,
@@ -326,6 +331,37 @@ impl Window {
         edit(2, SURFACE, w!(""), (163, 386, 130, 24))?;
         edit(2, NOTE, w!(""), (301, 386, 176, 24))?;
         button(2, ADD, "登録", (485, 384, 110, 28))?;
+
+        self.add(
+            instance,
+            Some(3),
+            KINDS,
+            w!("STATIC"),
+            "",
+            SS_NOPREFIX,
+            (25, 48, 570, 40),
+        )?;
+        self.list(
+            instance,
+            3,
+            REVISIONS,
+            (25, 92, 570, 250),
+            &[
+                ("打ったキー", 85),
+                ("直したキー", 85),
+                ("種類", 95),
+                ("回数", 50),
+                ("最後の日", 90),
+                ("修正の候補", 140),
+            ],
+        )?;
+        label(
+            3,
+            "消してから打ち直して確定したキーの記録です。直前の1つのキーも含めて表示します。\n\
+             くり返し同じように直したものを「修正の候補」に出します。\n\
+             今は記録するだけで、入力には使いません。「学習」のすべて削除で一緒に消えます。",
+            (25, 350, 570, 62),
+        )?;
 
         self.add(
             instance,
@@ -448,6 +484,7 @@ impl Window {
                 let columns: &[i32] = match control.id {
                     LEARNED => &[165, 165, 50, 105, 60],
                     WORDS => &[180, 180, 185],
+                    REVISIONS => &[85, 85, 95, 50, 90, 140],
                     _ => &[],
                 };
                 for (index, width) in columns.iter().enumerate() {
@@ -529,6 +566,7 @@ impl Window {
         match self.tab() {
             1 => self.load_learned(),
             2 => self.load_words(),
+            3 => self.load_revisions(),
             _ => {
                 let report = self.ask(Manage::State);
                 self.show_status(report);
@@ -623,6 +661,41 @@ impl Window {
         self.fill(WORDS, rows, page.total);
         *self.words.borrow_mut() = page.items;
         self.update_buttons();
+    }
+
+    fn load_revisions(&self) {
+        let query = String::new();
+        let Some(Report::Revisions(found)) = self.ask(Manage::Revisions { query }) else {
+            return;
+        };
+        let all: u32 = found.kinds.iter().map(|(_, count)| count).sum();
+        let kinds: Vec<String> = found
+            .kinds
+            .iter()
+            .map(|(name, count)| format!("{name} {count}回（{}%）", count * 100 / all))
+            .collect();
+        let summary = if kinds.is_empty() {
+            "まだ記録がありません".to_string()
+        } else {
+            format!("全部で{all}回：{}", kinds.join("、"))
+        };
+        let _ = unsafe { SetWindowTextW(self.control(KINDS), &HSTRING::from(summary)) };
+        let rows = found.page.items.iter().map(|item| {
+            let likely = if item.is_likely {
+                format!("{} → {}", item.typed, item.meant)
+            } else {
+                String::new()
+            };
+            vec![
+                item.typed.clone(),
+                item.meant.clone(),
+                item.kind.clone(),
+                item.count.to_string(),
+                date(item.last_used),
+                likely,
+            ]
+        });
+        self.fill(REVISIONS, rows, found.page.total);
     }
 
     fn fill(&self, id: u16, rows: impl ExactSizeIterator<Item = Vec<String>>, total: usize) {
@@ -755,7 +828,7 @@ impl Window {
     }
 
     fn clear(&self) {
-        let question = "学習した記録を、無効にした語も含めてすべて削除し、初期状態に戻します。\n\
+        let question = "学習した記録と打ち直しの記録を、無効にした語も含めてすべて削除し、初期状態に戻します。\n\
                         元に戻すことはできません。ユーザー辞書は消えません。\n\n削除しますか？";
         if self.confirm(question) {
             self.say("");

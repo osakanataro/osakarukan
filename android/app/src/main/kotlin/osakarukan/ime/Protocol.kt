@@ -56,6 +56,17 @@ data class Learned(
 
 data class Word(val reading: String, val surface: String, val note: String)
 
+/** 打ち直しの記録。キーは、直前の1つを含む。 */
+data class Revision(
+    val typed: String,
+    val meant: String,
+    val kind: String,
+    val count: Int,
+    val lastUsed: Long,
+    /** 直す候補になるか。 */
+    val isLikely: Boolean,
+)
+
 internal object Protocol {
     const val DISCARD = "\"Discard\""
 
@@ -160,6 +171,25 @@ internal object Protocol {
         "RemoveWord",
         JSONObject().put("reading", word.reading).put("surface", word.surface),
     )
+
+    fun revisions(query: String): String = manage("Revisions", JSONObject().put("query", query))
+
+    fun revisions(report: JSONObject): Page<Revision> = page(report.getJSONObject("Revisions").getJSONObject("page")) {
+        Revision(
+            typed = it.getString("typed"),
+            meant = it.getString("meant"),
+            kind = it.getString("kind"),
+            count = it.getInt("count"),
+            lastUsed = it.getLong("last_used"),
+            isLikely = it.getBoolean("is_likely"),
+        )
+    }
+
+    /** 種類ごとの回数。多い順。 */
+    fun kinds(report: JSONObject): List<Pair<String, Int>> {
+        val kinds = report.getJSONObject("Revisions").getJSONArray("kinds")
+        return List(kinds.length()) { kinds.getJSONArray(it) }.map { it.getString(0) to it.getInt(1) }
+    }
 
     private fun <T> page(json: JSONObject, make: (JSONObject) -> T): Page<T> =
         Page(json.getInt("total"), json.getJSONArray("items").map(make))

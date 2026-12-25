@@ -9,9 +9,12 @@ use osakarukan_core::input::Input;
 use osakarukan_core::keymap::Style;
 use osakarukan_core::learning::{self, Clause, Learning};
 use osakarukan_core::protect::default_protector;
+use osakarukan_core::revision::Kind;
 use osakarukan_core::settings::Settings;
 use osakarukan_core::user_dictionary::{self, UserDictionary};
-use osakarukan_ipc::{Answer, Learned, Manage, Page, Preferences, Report, Status, Word};
+use osakarukan_ipc::{
+    Answer, Learned, Manage, Page, Preferences, Report, Revision, Revisions, Status, Word,
+};
 
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
@@ -133,6 +136,10 @@ impl Store {
                 self.apply(engine);
                 Report::Changed(true)
             }
+            Manage::Revisions { query } => {
+                let learning = engine.learning.as_ref().context(NO_LEARNING)?;
+                Report::Revisions(revisions(learning, &query)?)
+            }
             Manage::Words { query } => {
                 let words = engine.user.as_ref().context(NO_WORDS)?;
                 Report::Words(page(words.list(&query).into_iter().map(|word| Word {
@@ -164,6 +171,44 @@ impl Store {
             words_work: engine.user.is_some(),
         }
     }
+}
+
+fn name_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Beside => "隣のキー",
+        Kind::Far => "離れたキー",
+        Kind::Extra => "余分なキー",
+        Kind::Missing => "打ち忘れ",
+        Kind::Swapped => "順番の逆",
+    }
+}
+
+fn revisions(learning: &Learning, query: &str) -> Result<Revisions> {
+    let list = learning.revisions()?;
+    let count = |kind: Kind| {
+        let same = list.iter().filter(|item| item.slip.kind() == kind);
+        (name_of(kind).to_string(), same.map(|item| item.count).sum())
+    };
+    let mut kinds: Vec<(String, u32)> = Kind::ALL.into_iter().map(count).collect();
+    kinds.retain(|(_, count)| *count > 0);
+    kinds.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let query = query.trim().to_lowercase();
+    let items: Vec<Revision> = list
+        .iter()
+        .map(|item| Revision {
+            typed: format!("{}{}", item.slip.previous, item.slip.typed),
+            meant: format!("{}{}", item.slip.previous, item.slip.meant),
+            kind: name_of(item.slip.kind()).to_string(),
+            count: item.count,
+            last_used: item.last_used,
+            is_likely: item.is_likely,
+        })
+        .filter(|item| item.typed.contains(&query) || item.meant.contains(&query))
+        .collect();
+    Ok(Revisions {
+        kinds,
+        page: page(items.into_iter()),
+    })
 }
 
 fn page<T>(items: impl ExactSizeIterator<Item = T>) -> Page<T> {

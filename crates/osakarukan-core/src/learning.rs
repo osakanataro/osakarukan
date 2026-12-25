@@ -16,9 +16,16 @@ use rusqlite::{Connection, params};
 
 use crate::file;
 use crate::protect::Protector;
+use crate::revision::Slip;
 
 /// 覚えておく件数の上限。無効にした記録は数えない。
 pub const DEFAULT_LIMIT: usize = 10_000;
+
+/// 覚えておく打ち直しの種類の上限。
+const MAX_SLIPS: usize = 1000;
+
+/// 同じ打ち直しがこの回数に達したら、直す候補とみなす。
+const MIN_REPEATS: u32 = 2;
 
 /// これより長い表記は文章とみなし、記録しない。
 const MAX_SURFACE_CHARS: usize = 30;
@@ -53,6 +60,16 @@ pub struct Entry {
     pub count: u32,
     pub last_used: i64,
     pub disabled: bool,
+}
+
+/// 記録した打ち直しの1種類。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revision {
+    pub slip: Slip,
+    pub count: u32,
+    pub last_used: i64,
+    /// 直す候補になるか。同じ打ち方をくり返し直していて、その半分より多くがこの直し方。
+    pub is_likely: bool,
 }
 
 pub struct Learning {
@@ -150,6 +167,58 @@ impl Learning {
         self.last_commit = usable;
         self.dirty = true;
         Ok(())
+    }
+
+    /// 打ち直しを記録する。学習がオフの間と、`private`のときは何も記録しない。
+    pub fn record_slips(&mut self, slips: &[Slip], private: bool) -> Result<()> {
+        self.record_slips_at(slips, private, now())
+    }
+
+    fn record_slips_at(&mut self, slips: &[Slip], private: bool, now: i64) -> Result<()> {
+        if !self.enabled || private || slips.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.db.transaction()?;
+        for slip in slips {
+            transaction.execute(
+                "INSERT INTO revision (previous, typed, meant, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (previous, typed, meant)
+                 DO UPDATE SET count = count + 1, last_used = excluded.last_used",
+                params![slip.previous, slip.typed, slip.meant, now],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM revision WHERE rowid IN (
+                 SELECT rowid FROM revision
+                 ORDER BY last_used DESC, count DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+            [i64::try_from(MAX_SLIPS)?],
+        )?;
+        transaction.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// 打ち直しの一覧。多い順、新しい順。
+    pub fn revisions(&self) -> Result<Vec<Revision>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT previous, typed, meant, count, last_used,
+                 SUM(count) OVER (PARTITION BY previous, typed)
+             FROM revision ORDER BY count DESC, last_used DESC, previous, typed, meant",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let (count, same): (u32, u32) = (row.get(3)?, row.get(5)?);
+            Ok(Revision {
+                slip: Slip {
+                    previous: row.get(0)?,
+                    typed: row.get(1)?,
+                    meant: row.get(2)?,
+                },
+                count,
+                last_used: row.get(4)?,
+                is_likely: count >= MIN_REPEATS && count * 2 > same,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// 読みが一致する表記を、よく使う順、最近使った順に返す。
@@ -338,7 +407,23 @@ fn empty() -> Result<Connection> {
              PRIMARY KEY (reading, surface)
          );",
     )?;
+    add_revisions(&db)?;
     Ok(db)
+}
+
+/// 打ち直しの表を用意する。前の版が保存したファイルにはない。
+fn add_revisions(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS revision (
+             previous  TEXT NOT NULL,
+             typed     TEXT NOT NULL,
+             meant     TEXT NOT NULL,
+             count     INTEGER NOT NULL DEFAULT 1,
+             last_used INTEGER NOT NULL,
+             PRIMARY KEY (previous, typed, meant)
+         );",
+    )?;
+    Ok(())
 }
 
 fn load(plain: &[u8]) -> Result<Connection> {
@@ -350,6 +435,8 @@ fn load(plain: &[u8]) -> Result<Connection> {
         bail!("整合性の確認に失敗しました");
     }
     db.prepare("SELECT reading, surface, count, last_used, disabled FROM learning")?;
+    add_revisions(&db)?;
+    db.prepare("SELECT previous, typed, meant, count, last_used FROM revision")?;
     Ok(db)
 }
 
@@ -617,6 +704,83 @@ mod tests {
             assert!(Learning::open(&path, default_protector(), 10).is_err());
             assert_eq!(fs::read(&path).unwrap(), broken);
         }
+    }
+
+    fn slip(previous: &str, typed: &str, meant: &str) -> Slip {
+        Slip {
+            previous: previous.into(),
+            typed: typed.into(),
+            meant: meant.into(),
+        }
+    }
+
+    #[test]
+    fn repeated_slips_become_likely_and_are_cleared_with_the_rest() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let (sa, su, t) = (slip("k", "s", "a"), slip("k", "s", "u"), slip("", "t", "r"));
+        for (now, slip) in [(1, &sa), (2, &sa), (3, &t), (4, &su)] {
+            learning
+                .record_slips_at(std::slice::from_ref(slip), false, now)
+                .unwrap();
+        }
+        // 記録しない入力と、オフの間
+        learning
+            .record_slips_at(std::slice::from_ref(&t), true, 5)
+            .unwrap();
+        learning.set_enabled(false);
+        learning
+            .record_slips_at(std::slice::from_ref(&t), false, 5)
+            .unwrap();
+        learning.set_enabled(true);
+        learning.save().unwrap();
+        let mut learning = open(&dir);
+        let of = |learning: &Learning| -> Vec<(Slip, u32, bool)> {
+            let list = learning.revisions().unwrap().into_iter();
+            list.map(|r| (r.slip, r.count, r.is_likely)).collect()
+        };
+        let expected = vec![(sa.clone(), 2, true), (su.clone(), 1, false), (t, 1, false)];
+        assert_eq!(of(&learning), expected);
+        // 直し方が割れたら、候補にしない
+        learning.record_slips_at(&[su], false, 6).unwrap();
+        assert!(of(&learning).iter().all(|item| !item.2));
+        assert!(learning.list("").unwrap().is_empty());
+        learning.clear().unwrap();
+        assert!(of(&learning).is_empty());
+        assert!(!dir.path().join("learning.dat").exists());
+    }
+
+    #[test]
+    fn data_from_before_revisions_can_be_opened() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        learning.record(&[kanji()], false).unwrap();
+        learning.db.execute_batch("DROP TABLE revision").unwrap();
+        learning.save().unwrap();
+        let mut learning = open(&dir);
+        assert_eq!(learning.list("").unwrap().len(), 1);
+        assert!(learning.revisions().unwrap().is_empty());
+        learning
+            .record_slips(&[slip("k", "s", "a")], false)
+            .unwrap();
+        assert_eq!(learning.revisions().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn kinds_of_slips_are_limited() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let slips: Vec<Slip> = (0..MAX_SLIPS + 5)
+            .map(|n| slip("", &n.to_string(), "a"))
+            .collect();
+        for (now, slip) in slips.iter().enumerate() {
+            learning
+                .record_slips_at(std::slice::from_ref(slip), false, now as i64)
+                .unwrap();
+        }
+        let left = learning.revisions().unwrap();
+        assert_eq!(left.len(), MAX_SLIPS);
+        assert!(left.iter().all(|r| r.slip != slips[0]));
     }
 
     /// 上限まで入れたときの速さを見る。`cargo test --release -- --ignored --nocapture`

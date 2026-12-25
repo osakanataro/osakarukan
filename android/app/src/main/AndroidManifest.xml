@@ -67,6 +67,12 @@
             android:label="@string/words" />
 
         <activity
+            android:name=".RevisionsActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
+            android:exported="false"
+            android:label="@string/revisions" />
+
+        <activity
             android:name=".LicensesActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"

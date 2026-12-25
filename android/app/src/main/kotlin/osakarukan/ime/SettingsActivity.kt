@@ -79,6 +79,7 @@ class SettingsActivity : Activity() {
         note("オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。")
         button("学習した語の一覧") { startActivity(Intent(this, LearnedActivity::class.java)) }
         button("ユーザー辞書") { startActivity(Intent(this, WordsActivity::class.java)) }
+        button("打ち直しの記録") { startActivity(Intent(this, RevisionsActivity::class.java)) }
         clear = button("学習した記録をすべて削除...", ::confirmClear)
         button("ライセンス") { startActivity(Intent(this, LicensesActivity::class.java)) }
 
@@ -132,7 +133,7 @@ class SettingsActivity : Activity() {
 
     private fun confirmClear() {
         AlertDialog.Builder(this)
-            .setMessage("学習した記録を、無効にした印も含めてすべて削除します。" +
+            .setMessage("学習した記録と打ち直しの記録を、無効にした印も含めてすべて削除します。" +
                 "元に戻せません。ユーザー辞書は消えません。")
             .setNegativeButton("やめる", null)
             .setPositiveButton("すべて削除") { _, _ ->

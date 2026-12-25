@@ -14,6 +14,7 @@ use karukan_engine::{RomajiConverter, hiragana_to_katakana};
 use crate::engine::Engine;
 use crate::keymap::{Command, Key, Keymap, Press, State, Style};
 use crate::predict::{self, Prediction};
+use crate::revision::Drafts;
 use crate::sentence::Segment;
 use crate::touch::{self, Near};
 use crate::{Candidate, Source};
@@ -150,6 +151,8 @@ pub struct Input {
     just_learned: bool,
     /// 最近確定した文節。新しいものが後ろ。再変換だけに使い、保存しない。
     recent: VecDeque<Vec<Segment>>,
+    /// この入力で、消し始めたときのキー。打ち直しの記録に使う。
+    drafts: Drafts,
     reconversion: Option<Reconversion>,
 }
 
@@ -178,6 +181,7 @@ impl Input {
             selected: 0,
             just_learned: false,
             recent: VecDeque::new(),
+            drafts: Drafts::default(),
             reconversion: None,
         })
     }
@@ -222,6 +226,7 @@ impl Input {
 
     /// アプリが入力をやめさせたときに、未確定の文字を確定せずに捨てる。
     pub fn discard(&mut self) {
+        self.drafts.clear();
         if self.state != State::Off {
             self.reset();
         }
@@ -257,6 +262,8 @@ impl Input {
         let is_consumed = self.consumes(press);
         self.just_learned = false;
         if !is_consumed {
+            // ほかの場所での入力と比べないようにする
+            self.drafts.clear();
             return Ok(Response::default());
         }
         let press = normalize(press);
@@ -388,6 +395,7 @@ impl Input {
             }
 
             Backspace => {
+                self.keep_draft();
                 if self.pending.pop().is_some() {
                     self.pending_near.pop();
                 } else if self.cursor > 0 {
@@ -398,6 +406,7 @@ impl Input {
                 self.after_edit(engine)?;
             }
             Delete => {
+                self.keep_draft();
                 self.settle();
                 self.remove(self.cursor);
                 self.resume();
@@ -542,6 +551,37 @@ impl Input {
         self.letters.remove(index);
     }
 
+    /// 打ったキー。打ちかけのローマ字も、その位置に含む。
+    fn typed(&self) -> String {
+        // 一部の文節を確定した後は、カーソルが残りの文字数を超えることがある
+        let at = self.cursor.min(self.letters.len());
+        let (before, after) = self.letters.split_at(at);
+        let typed = |letters: &[Letter]| -> String {
+            letters.iter().map(|letter| letter.typed.as_str()).collect()
+        };
+        typed(before) + &self.pending + &typed(after)
+    }
+
+    fn is_romaji(&self) -> bool {
+        self.mode.is_kana() && !self.word && self.reconversion.is_none()
+    }
+
+    /// 消す前のキーを覚える。確定したときのキーと比べて、打ち間違いを調べる。
+    fn keep_draft(&mut self) {
+        if self.is_romaji() {
+            self.drafts.add(self.typed());
+        }
+    }
+
+    fn record_slips(&mut self, engine: &mut Engine) -> Result<()> {
+        if self.is_romaji() {
+            let slips = self.drafts.slips(&self.typed());
+            engine.record_slips(&slips, self.is_private())?;
+        }
+        self.drafts.clear();
+        Ok(())
+    }
+
     /// カーソルの前にローマ字のまま残った文字を、続きを打てばかなになる状態に戻す。
     ///
     /// 「kj」と打つと「k」は確定するが、「j」を消した後の「a」は「か」にする。
@@ -585,7 +625,10 @@ impl Input {
 
     fn after_edit(&mut self, engine: &mut Engine) -> Result<()> {
         if self.letters.is_empty() && self.pending.is_empty() {
+            // すべて消して打ち直すこともある
+            let drafts = std::mem::take(&mut self.drafts);
             self.reset();
+            self.drafts = drafts;
             return Ok(());
         }
         self.refresh_predictions(engine)
@@ -654,6 +697,7 @@ impl Input {
 
     /// 未確定の文字をなくす。
     fn reset(&mut self) {
+        self.drafts.clear();
         self.letters.clear();
         self.pending.clear();
         self.pending_near.clear();
@@ -673,6 +717,7 @@ impl Input {
 
     /// 今見えている形で、すべて確定する。
     fn commit_all(&mut self, engine: &mut Engine) -> Result<String> {
+        self.record_slips(engine)?;
         let text = match self.state {
             State::Off | State::Empty => return Ok(String::new()),
             State::Typing => {
@@ -709,6 +754,7 @@ impl Input {
         if count >= self.segments.len() {
             return self.commit_all(engine);
         }
+        self.record_slips(engine)?;
         let done: Vec<Segment> = self.segments.drain(..count).collect();
         self.just_learned = engine.commit(&done, self.is_private())?;
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();

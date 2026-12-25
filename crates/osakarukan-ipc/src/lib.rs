@@ -55,6 +55,10 @@ pub enum Manage {
         disabled: bool,
     },
     ClearLearning,
+    /// 打ち直しの記録。`query`は打ったキーか直したキーの一部。
+    Revisions {
+        query: String,
+    },
     /// ユーザー辞書の一覧。登録した順。
     Words {
         query: String,
@@ -74,6 +78,7 @@ pub enum Report {
     State(Status),
     Learned(Page<Learned>),
     Words(Page<Word>),
+    Revisions(Revisions),
     /// 対象があって変更したなら`true`。
     Changed(bool),
 }
@@ -113,6 +118,28 @@ pub struct Learned {
     /// 最後に使った時刻。1970年からの秒数。
     pub last_used: i64,
     pub disabled: bool,
+}
+
+/// 打ち直しの記録。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revisions {
+    /// 種類ごとの回数。多い順で、0回のものは含まない。検索では変わらない。
+    pub kinds: Vec<(String, u32)>,
+    pub page: Page<Revision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    /// 直す前と後のキー。どちらも、直前の1つのキーを含む。
+    pub typed: String,
+    pub meant: String,
+    /// 画面に出す、種類の名前。
+    pub kind: String,
+    pub count: u32,
+    /// 最後に打ち直した時刻。1970年からの秒数。
+    pub last_used: i64,
+    /// 直す候補になるか。
+    pub is_likely: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

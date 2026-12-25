@@ -715,3 +715,83 @@ fn private_fields_and_the_switch_do_not_cancel_each_other() {
     k.press("'kanji Space Space Enter");
     assert_eq!(k.learned().len(), 1);
 }
+
+impl Keyboard {
+    /// 記録した打ち直し。`直前>打ったキー>打ち直したキー`の形。
+    fn slips(&self) -> Vec<String> {
+        let list = self.engine.learning.as_ref().unwrap().revisions().unwrap();
+        let mut slips: Vec<String> = list
+            .into_iter()
+            .map(|r| {
+                format!(
+                    "{}>{}>{} {}",
+                    r.slip.previous, r.slip.typed, r.slip.meant, r.count
+                )
+            })
+            .collect();
+        slips.sort();
+        slips
+    }
+}
+
+#[test]
+fn retyped_keys_are_recorded_on_commit() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 「kaigu」の「ぐ」を消して「gi」。確定するまでは記録しない
+    k.press("'kaigu Backspace 'gi");
+    assert!(k.slips().is_empty());
+    k.press("Space Enter");
+    assert_eq!(k.slips(), ["g>u>i 1"]);
+    // 変換せずに確定しても同じ。打ちかけのローマ字を消したときも
+    k.press("'kaih Backspace 'gi Enter");
+    assert_eq!(k.slips(), ["g>u>i 1", "i>h>g 1"]);
+    // すべて消して打ち直した
+    k.press("'jaigi Backspace Backspace Backspace Backspace 'kaigi Enter");
+    assert_eq!(k.slips(), [">j>k 1", "g>u>i 1", "i>h>g 1"]);
+    // カーソルを戻して直した
+    k.press("'kaugi Left Backspace 'i Enter");
+    assert_eq!(k.slips().len(), 4);
+    // 次の入力に持ち越さない
+    k.press("'kaigi Enter");
+    assert_eq!(k.slips().len(), 4);
+}
+
+#[test]
+fn rewording_and_private_input_are_not_recorded_as_slips() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kaigi Backspace 'gi Enter");
+    k.press("'kanji Backspace Backspace 'igi Enter");
+    // 消してやめた後に、別の場所で打った
+    k.press("'kaigu Backspace Backspace Backspace");
+    k.input.discard();
+    k.press("'kaigi Enter");
+    k.press("'kaigu Backspace Escape 'kaigi Enter");
+    // 英単語
+    k.press("'Kaigu Backspace 'i Enter");
+    assert_eq!(k.slips(), [""; 0]);
+    k.input.set_private(true);
+    k.press("'kaigu Backspace 'gi Enter");
+    assert_eq!(k.slips(), [""; 0]);
+    k.input.set_private(false);
+    k.press("'kaigu Backspace 'gi Enter");
+    assert_eq!(k.slips(), ["g>u>i 1"]);
+}
+
+#[test]
+fn recorded_slips_do_not_change_the_candidates() {
+    let mut k = Keyboard::new(Style::MsIme);
+    let shown = |k: &mut Keyboard| {
+        k.press("'kaigu");
+        let typing = format!("{:?}", k.input.view());
+        k.press("Space");
+        let converting = format!("{:?}", k.input.view());
+        k.input.discard();
+        (typing, converting)
+    };
+    let before = shown(&mut k);
+    for _ in 0..3 {
+        k.press("'kaigu Backspace 'gi Enter");
+    }
+    assert_eq!(k.slips(), ["g>u>i 3"]);
+    assert_eq!(shown(&mut k), before);
+}

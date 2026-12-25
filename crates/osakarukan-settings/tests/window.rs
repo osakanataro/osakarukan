@@ -92,8 +92,12 @@ impl Screen {
     }
 
     fn message(&self) -> String {
+        self.read(901)
+    }
+
+    fn read(&self, id: i32) -> String {
         let mut buffer = [0; 200];
-        let length = unsafe { GetWindowTextW(self.item(901), &mut buffer) };
+        let length = unsafe { GetWindowTextW(self.item(id), &mut buffer) };
         String::from_utf16_lossy(&buffer[..length as usize])
     }
 
@@ -249,6 +253,26 @@ fn settings_can_be_changed_from_the_window() {
     assert!(client.request(&on, TIMEOUT).unwrap().screen.on);
     teach(&mut client, "kanji");
     teach(&mut client, "kikai");
+    // 打ち直し：「kikao」を「kikai」に2回、「kikaii」を「kikai」に1回直す
+    for keys in ["kikao", "kikao", "kikaii"] {
+        let fix: &[&str] = if keys == "kikao" {
+            &["Backspace", "i", "Enter"]
+        } else {
+            &["Backspace", "Enter"]
+        };
+        for key in keys
+            .chars()
+            .map(String::from)
+            .chain(fix.iter().map(|key| key.to_string()))
+        {
+            assert!(
+                client
+                    .request(&Request::Press(key), TIMEOUT)
+                    .unwrap()
+                    .consumed
+            );
+        }
+    }
     assert_eq!(learned(&mut client).len(), 2);
 
     let window = Command::new(env!("CARGO_BIN_EXE_osakarukan-settings"))
@@ -263,7 +287,7 @@ fn settings_can_be_changed_from_the_window() {
     wait("設定を読めない", || {
         screen.is_enabled(101).then_some(())
     });
-    assert_eq!(screen.send(100, TCM_GETITEMCOUNT, 0), 3);
+    assert_eq!(screen.send(100, TCM_GETITEMCOUNT, 0), 4);
 
     // 全般：初期値と、切り替え
     assert_eq!(screen.send(101, CB_GETCURSEL, 0), 0);
@@ -288,6 +312,15 @@ fn settings_can_be_changed_from_the_window() {
         saved,
         "style=atok\nlearning=on\nprediction=on\ncorrection=on\n"
     );
+
+    // 打ち直し：一覧と、種類ごとの回数
+    screen.send(100, TCM_SETCURFOCUS, 3);
+    assert_eq!(screen.rows(402), 2);
+    assert_eq!(
+        screen.read(401),
+        "全部で3回：隣のキー 2回（66%）、余分なキー 1回（33%）"
+    );
+    screen.save("revisions.bmp");
 
     // 学習：検索、1件の無効化と解除、全削除
     screen.send(100, TCM_SETCURFOCUS, 1);
@@ -330,6 +363,10 @@ fn settings_can_be_changed_from_the_window() {
     assert!(learned(&mut client).is_empty());
     assert!(!data.path().join("learning.dat").exists());
     assert_eq!(words(&mut client).len(), 1);
+    // 打ち直しの記録も、学習の全削除で消える
+    screen.send(100, TCM_SETCURFOCUS, 3);
+    assert_eq!(screen.rows(402), 0);
+    assert_eq!(screen.read(401), "まだ記録がありません");
     screen.send(100, TCM_SETCURFOCUS, 2);
     screen.choose_first(302, 307);
     screen.click_and_answer(307, false);

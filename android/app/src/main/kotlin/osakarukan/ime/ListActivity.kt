@@ -30,10 +30,13 @@ abstract class ListActivity<T : Any> : Activity() {
     protected abstract fun parse(report: JSONObject): Page<T>
     protected abstract fun title(item: T): String
     protected abstract fun detail(item: T): String
-    protected abstract fun choose(item: T)
+    protected open fun choose(item: T) = Unit
 
     /** 一覧の上に加えるもの。 */
     protected open fun addControls(column: LinearLayout) = Unit
+
+    /** 一覧のまとめ。なければ件数だけを出す。 */
+    protected open fun summary(report: JSONObject): String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -96,11 +99,11 @@ abstract class ListActivity<T : Any> : Activity() {
                 val page = parse(report)
                 rows.clear()
                 rows.addAll(page.items)
-                message.text = done ?: when {
+                message.text = done ?: listOfNotNull(summary(report), when {
                     page.total > page.items.size ->
                         "${page.total}件のうち${page.items.size}件を表示しています。検索で絞り込めます"
                     else -> "${page.total}件"
-                }
+                }).joinToString("\n")
             }
         }
     }
@@ -211,5 +214,30 @@ class WordsActivity : ListActivity<Word>() {
     internal companion object {
         const val READING = 10
         const val ADD = 13
+    }
+}
+
+/** 打ち直しの記録。偏りを見るだけで、入力には使わない。 */
+class RevisionsActivity : ListActivity<Revision>() {
+    override val searchHint = "キーで絞り込み"
+    override val help = "消してから打ち直して確定したキーの記録です。直前の1つのキーも含めて表示します。" +
+        "くり返し同じように直したものに「修正の候補」と付けます。\n" +
+        "今は記録するだけで、入力には使いません。学習した記録をすべて削除すると、一緒に消えます。\n"
+
+    override fun request(query: String) = Protocol.revisions(query)
+    override fun parse(report: JSONObject) = Protocol.revisions(report)
+    override fun title(item: Revision) =
+        "${item.typed} → ${item.meant}" + if (item.isLikely) "　修正の候補" else ""
+
+    override fun detail(item: Revision): String {
+        val day = DateFormat.getDateInstance().format(Date(item.lastUsed * 1000))
+        return "${item.kind}　${item.count}回　最後の日 $day"
+    }
+
+    override fun summary(report: JSONObject): String {
+        val kinds = Protocol.kinds(report)
+        val all = kinds.sumOf { it.second }
+        if (all == 0) return "まだ記録がありません"
+        return "全部で${all}回：" + kinds.joinToString("、") { (name, count) -> "$name ${count}回（${count * 100 / all}%）" }
     }
 }
