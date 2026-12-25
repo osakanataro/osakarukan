@@ -91,32 +91,3 @@ internal class CandidateBar(
         const val SPACE = 8
     }
 }
-
-/** 入力中の文字の近くに、縦に並べる候補。 */
-@SuppressLint("ViewConstructor")
-internal class CandidateList(
-    context: Context,
-    private val style: CandidateStyle,
-    private val choose: (Int) -> Unit,
-) : LinearLayout(context) {
-    init {
-        orientation = VERTICAL
-        background = style.frame()
-        val line = style.pixels(1)
-        setPadding(line, line, line, line)
-        elevation = style.pixels(4).toFloat()
-    }
-
-    fun show(screen: Screen) = fill(style.items(screen, SPACE, choose))
-
-    fun showNote(text: String) = fill(listOf(style.note(text, SPACE)))
-
-    private fun fill(items: List<View>) {
-        removeAllViews()
-        items.forEach { addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)) }
-    }
-
-    private companion object {
-        const val SPACE = 5
-    }
-}

@@ -105,6 +105,20 @@ fn follows_noun(tail: &str, noun: &str) -> bool {
     noun.chars().count() >= 2 && !ends_in_kana && matches!(tail, "す" | "し" | "さ")
 }
 
+/// ひらがなのままの文節を、語と助詞に分ける。
+///
+/// 「きょうは」をかなで学習すると全体が1語になり、「今日は」「強は」などの候補を探せなくなるため。
+fn kana_with_particle(segment: &Segment) -> Option<(&str, &str)> {
+    const PARTICLES: &[&str] = &["は", "が", "を", "に", "で", "と", "も", "へ", "の"];
+    if segment.surface != segment.reading {
+        return None;
+    }
+    let reading = segment.reading.as_str();
+    let particle = PARTICLES.iter().find(|p| reading.ends_with(*p))?;
+    let word = reading.strip_suffix(particle)?;
+    (chars(word) >= MIN_CHARS).then_some((word, *particle))
+}
+
 /// 文の変換に使うもの。`llm`は、読みと左の文脈から最善の変換を返す。
 pub(crate) struct Sentences<'a> {
     pub learning: Option<&'a Learning>,
@@ -154,6 +168,9 @@ impl Sentences<'_> {
             extra.learned.extend(segment.with_tail(more.learned));
             extra.user.extend(segment.with_tail(more.user));
             dictionary.extend(segment.with_tail(self.dictionary_words(&stem.reading)));
+        } else if let Some((word, particle)) = kana_with_particle(segment) {
+            let words = self.dictionary_words(word).into_iter();
+            dictionary.extend(words.map(|word| word + particle));
         }
         Ok((extra, dictionary))
     }
@@ -464,6 +481,33 @@ mod tests {
 
     const SAKAMOTO: (&str, &str) = ("さかもとさんにれんらくする", "坂本さんに連絡する");
     const KANJI: (&str, &str) = ("かんじをかく", "漢字を書く");
+
+    #[test]
+    fn learning_a_clause_in_kana_keeps_the_other_candidates() {
+        let mut fixture = Fixture::new(&[("かんじは", "漢字は")]);
+        fixture.learn("かんじは", "かんじは");
+        let segments = fixture.run(|s| s.convert("かんじは", ""));
+        assert_eq!(segments[0].surface, "かんじは");
+        let (extra, dictionary) = fixture.run(|s| s.extra_for(&segments[0]));
+        assert_eq!(extra.learned, ["かんじは"]);
+        assert_eq!(dictionary, ["感じは", "漢字は", "幹事は"]);
+    }
+
+    #[test]
+    fn only_kana_clauses_ending_in_a_particle_are_divided() {
+        let divide = |reading: &str, surface: &str| {
+            let segment = Segment::plain(reading, surface.to_string(), true);
+            kana_with_particle(&segment).map(|(w, p)| (w.to_string(), p.to_string()))
+        };
+        assert_eq!(
+            divide("きょうは", "きょうは"),
+            Some(("きょう".into(), "は".into()))
+        );
+        assert_eq!(divide("さかもと", "坂本"), None);
+        assert_eq!(divide("かく", "かく"), None);
+        // 1文字の語は候補が多すぎるので分けない
+        assert_eq!(divide("きは", "きは"), None);
+    }
 
     #[test]
     fn registered_word_is_used_inside_a_sentence() {

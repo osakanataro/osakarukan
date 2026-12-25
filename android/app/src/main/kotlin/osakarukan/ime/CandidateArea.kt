@@ -12,7 +12,7 @@ import android.view.inputmethod.CursorAnchorInfo
 /**
  * 候補を置く、画面いっぱいの透明な場所。
  *
- * 入力中の文字の位置が分かれば、その近くに縦の一覧を出す。分からないときや、収まらないときは、
+ * 入力中の文字の位置が分かれば、その近くに一覧を出す。分からないときや、収まらないときは、
  * 下端に横の帯を出す。
  */
 @SuppressLint("ViewConstructor")
@@ -96,8 +96,6 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         bar.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), free)
         list.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), free)
-        // 幅を決め直し、選んだ候補の色を行の端まで付ける
-        list.measure(MeasureSpec.makeMeasureSpec(list.measuredWidth, MeasureSpec.EXACTLY), free)
         setMeasuredDimension(width, if (isFull) height else bar.measuredHeight.coerceAtMost(height))
     }
 
@@ -105,19 +103,9 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         val width = right - left
         val height = bottom - top
         // 空の間は、前の出し方を保つ。帯が出たり消えたりして、アプリの画面が動くのを防ぐ
-        val place = if (isEmpty || !isFull) null else {
-            getLocationOnScreen(origin)
-            anchor?.let { line(it, offset) }?.let {
-                it.offset(-origin[0].toFloat(), -origin[1].toFloat())
-                place(it, list.measuredWidth, list.measuredHeight, width, height, style.pixels(GAP))
-            }
-        }
-        if (!isEmpty || !isFull) isFloating = place != null
-        if (place == null) {
-            list.layout(0, 0, 0, 0)
-        } else {
-            list.layout(place.x, place.y, place.x + list.measuredWidth, place.y + list.measuredHeight)
-        }
+        val isPlaced = !isEmpty && isFull && placeList(width, height)
+        if (!isEmpty || !isFull) isFloating = isPlaced
+        if (!isPlaced) list.layout(0, 0, 0, 0)
         if (isFloating) {
             bar.layout(0, 0, 0, 0)
         } else {
@@ -125,8 +113,23 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         }
     }
 
+    /** 文字の近くに一覧を置く。縦に収まらなければ列を分ける。置けなければ`false`。 */
+    private fun placeList(width: Int, height: Int): Boolean {
+        val line = anchor?.let { line(it, offset) } ?: return false
+        getLocationOnScreen(origin)
+        line.offset(-origin[0].toFloat(), -origin[1].toFloat())
+        for (columns in 1..MAX_COLUMNS) {
+            val size = list.size(columns)
+            val place = place(line, size.x, size.y, width, height, style.pixels(GAP)) ?: continue
+            list.layout(place, columns)
+            return true
+        }
+        return false
+    }
+
     internal companion object {
         private const val GAP = 2
+        private const val MAX_COLUMNS = 3
 
         /**
          * 未確定の文字のうち[offset]番目の、画面での位置。分からなければ`null`。

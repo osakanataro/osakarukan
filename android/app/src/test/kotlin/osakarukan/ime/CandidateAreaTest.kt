@@ -32,20 +32,20 @@ class CandidateAreaTest {
         }
     }.build()
 
-    private fun screen(focused: Int?) = Screen(
+    private fun screen(focused: Int?, count: Int = 5) = Screen(
         on = true,
         parts = listOf(Part("今日は", focused == 0), Part("いい天気", focused == 1)),
         cursor = 0,
-        candidates = List(5) { Item("候補$it", false) },
+        candidates = List(count) { Item("候補$it", false) },
         selected = if (focused == null) null else 0,
         page = 0,
         pages = 1,
     )
 
-    private fun layout() {
+    private fun layout(height: Int = 1800) {
         area.measure(
             View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(1800, View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.AT_MOST),
         )
         area.layout(0, 0, 1200, area.measuredHeight)
     }
@@ -80,6 +80,23 @@ class CandidateAreaTest {
         // 上にも下にも入らない、または文字が画面の外
         assertNull(CandidateArea.place(line, 300, 1790, 1200, 1800, 2))
         assertNull(CandidateArea.place(RectF(0f, -40f, 9f, -10f), 300, 200, 1200, 1800, 2))
+    }
+
+    @Test
+    fun listIsSplitIntoColumnsWhenTheScreenIsLow() {
+        val single = show(screen(0, 9), info(0f))
+        // 横長の画面の中ほど。上下とも、1列では入らない
+        val height = 230 + single.height() + 20
+        area.anchor = info(height / 2f - 215)
+        layout(height)
+        val split = area.touchable
+        assertEquals(height, area.contentTop)
+        assertTrue("$single $split", split.width() > single.width() * 1.8 && split.height() < single.height() * 0.6)
+        assertTrue("$split", split.top >= 0 && split.bottom <= height)
+        // 列を分けても入らなければ、下の帯
+        area.anchor = info(-150f)
+        layout(120)
+        assertEquals(1200, area.touchable.width())
     }
 
     @Test
