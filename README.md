@@ -17,6 +17,7 @@
 - `crates/osakarukan-settings`：Windowsの設定画面
 - `third_party/mozc-dictionary`：Mozcの辞書の出所と条件文
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
+- `installer`：Windows用のインストーラー
 - `licenses`：アプリに含める部品、モデル、辞書の条件の一覧。依存する部品を変えたら`licenses\build-licenses.ps1`で作り直す
 
 ## ビルドとテスト（Windows）
@@ -29,6 +30,12 @@ Visual Studio Build Tools（C++）、Rust、CMake、Ninja、LLVMが必要。環�
 - 試用：`osakarukan-cli --model <GGUFファイル> --dict <辞書> --learn <学習ファイル> --user <ユーザー辞書>`（`--bench`で速度を測定、`--keys ms-ime|atok|google`でキー操作を試す）
 
 GGUFファイルと同じフォルダーに`tokenizer.json`が必要。
+
+インストーラーは、Inno Setup 7を入れ、`models`フォルダーに`model.gguf`、`tokenizer.json`、`mozc.dict`を置いて作る。`-Inspect`を付けると、登録をせず中身だけを取り出す検査用の版になる。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
 
 ## ビルドとテスト（Android）
 
