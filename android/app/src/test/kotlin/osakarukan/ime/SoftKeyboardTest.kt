@@ -137,11 +137,12 @@ class SoftKeyboardTest {
             return typed.toList()
         }
         val step = maxOf(key("。").width, 48).toFloat()
-        assertEquals(listOf("!"), hold())
+        assertEquals(listOf(","), hold())
+        assertEquals(listOf("!"), hold(-step))
         assertEquals(listOf("?"), hold(step))
-        assertEquals(listOf("!"), hold(step, 0f))
+        assertEquals(listOf(","), hold(step, 0f))
         // 大きく外して離すと、何も打たない
-        assertEquals(emptyList<String>(), hold(-3 * step))
+        assertEquals(emptyList<String>(), hold(-4 * step))
         // 取り消された後と、短く押したときは、いつもどおり
         touch(MotionEvent.ACTION_DOWN, at)
         pass(SoftKeyboard.REPEAT_AFTER)
@@ -155,7 +156,7 @@ class SoftKeyboardTest {
         touch(MotionEvent.ACTION_POINTER_DOWN, at, center("a"), index = 1)
         touch(MotionEvent.ACTION_POINTER_UP, at, center("a"), index = 0)
         touch(MotionEvent.ACTION_UP, center("a"), first = 1)
-        assertEquals(listOf("!", "a"), typed)
+        assertEquals(listOf(",", "a"), typed)
         // 日本語入力がオフの間は、ふつうの「.」のまま
         keyboard.look = SoftKeys.Look()
         typed.clear()
@@ -163,6 +164,27 @@ class SoftKeyboardTest {
         pass(1000)
         touch(MotionEvent.ACTION_UP, center("."))
         assertEquals(listOf("."), typed)
+    }
+
+    @Test
+    fun holdingTheTopRowTypesDigits() {
+        fun hold(label: String) {
+            touch(MotionEvent.ACTION_DOWN, center(label))
+            pass(SoftKeyboard.REPEAT_AFTER)
+            touch(MotionEvent.ACTION_UP, center(label))
+        }
+        for (isOn in listOf(true, false)) {
+            keyboard.look = SoftKeys.Look(isOn = isOn)
+            typed.clear()
+            "qwertyuiop".forEach { hold("$it") }
+            assertEquals("1234567890".map { "$it" }, typed)
+        }
+        // 大文字の間も打て、次の1文字だけの大文字はそこで終わる
+        typed.clear()
+        tap("⇧")
+        hold("Q")
+        tap("q")
+        assertEquals(listOf("1", "q"), typed)
     }
 
     @Test

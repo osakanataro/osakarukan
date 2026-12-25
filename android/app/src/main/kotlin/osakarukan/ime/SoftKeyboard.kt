@@ -193,24 +193,30 @@ internal class SoftKeyboard(
         begin(next, id)
     }
 
-    /** [view]の1つ上の段に、選べる文字を並べる。画面の端からはみ出さないようにする。 */
+    /**
+     * [view]の1つ上に、選べる文字を並べる。真ん中のものを指の上に置き、画面の端からはみ出さないようにする。
+     *
+     * 一番上の段では、候補の帯に重ねる。
+     */
     private fun open(view: KeyView) {
         val size = maxOf(view.width, style.pixels(MIN_CHOICE))
         val whole = size * view.key.choices.size
-        val left = ((view.left + view.right - size) / 2).coerceIn(0, (width - whole).coerceAtLeast(0))
+        val first = view.key.choices.size / 2
+        val left = ((view.left + view.right - size) / 2 - first * size).coerceIn(0, (width - whole).coerceAtLeast(0))
         val bottom = view.top - style.pixels(GAP)
+        val height = view.height.coerceAtMost(top + bottom).coerceAtLeast(0)
         choices = view.key.choices.mapIndexed { index, key ->
             KeyView(key).also {
                 fill(it, key)
                 it.measure(
                     MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(view.height, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
                 )
-                it.layout(left + index * size, bottom - view.height, left + (index + 1) * size, bottom)
+                it.layout(left + index * size, bottom - height, left + (index + 1) * size, bottom)
                 overlay.add(it)
             }
         }
-        light(choices.first())
+        light(choices[first])
     }
 
     /** 指の横の位置にある文字を選ぶ。左右に大きく外れたら、何も選ばない。 */

@@ -19,6 +19,8 @@ internal class SoftPanel(
 
     init {
         orientation = VERTICAL
+        // 一番上の段の長押しで選ぶ文字を、帯の上に重ねて出せるようにする
+        clipChildren = false
         setBackgroundColor(style.keyboardColor)
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val whole = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)

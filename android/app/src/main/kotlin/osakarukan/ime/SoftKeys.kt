@@ -9,7 +9,7 @@ internal data class SoftKey(
     val name: String,
     val label: String,
     val width: Float = 1f,
-    /** 長押しで選べるほかの文字。先頭のものが、はじめに選ばれている。 */
+    /** 長押しで選べるほかの文字。真ん中のものが、はじめに選ばれている。 */
     val choices: List<SoftKey> = emptyList(),
 ) {
     /** 押し続けると繰り返す。 */
@@ -40,7 +40,7 @@ internal object SoftKeys {
     const val MODE = "@mode"
 
     /** 日本語の「。」の長押しで選ぶもの。 */
-    private val MARKS = listOf(SoftKey("!", "！"), SoftKey("?", "？"))
+    private val MARKS = listOf(SoftKey("!", "！"), SoftKey(",", "、"), SoftKey("?", "？"))
 
     enum class Shift { OFF, ONCE, LOCKED }
 
@@ -69,7 +69,7 @@ internal object SoftKeys {
             sides(SoftKey(SYMBOLS, "123"), "→←↑↓○×△"),
         )
         else -> listOf(
-            letters("qwertyuiop", look),
+            letters("qwertyuiop", look).zip(characters("1234567890")) { key, digit -> key.copy(choices = listOf(digit)) },
             letters("asdfghjkl", look) + SoftKey("-", if (look.isOn) "ー" else "-"),
             sides(SoftKey(SHIFT, if (look.shift == Shift.LOCKED) "⇪" else "⇧"), "zxcvbnm", look),
         )
