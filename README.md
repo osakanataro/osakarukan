@@ -6,6 +6,11 @@
 
 変換エンジンの一部に[karukan](https://github.com/togatoga/karukan)（MITまたはApache-2.0）を使っている。osakarukanは独立したソフトウェアで、karukanの公式版ではない。
 
+## 使い方
+
+- [Windows版の説明書](manual/windows.md)
+- [Android / Googlebook版の説明書](manual/android.md)
+
 ## 構成
 
 - `crates/osakarukan-core`：OSに依存しない変換エンジン
@@ -21,6 +26,7 @@
 - `third_party/mozc-dictionary`：Mozcの辞書の出所と条件文
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
 - `installer`：Windows用のインストーラー
+- `manual`：利用者向けの説明書
 - `tools`：変換モデルと辞書を用意するスクリプト
 - `licenses`：アプリに含める部品、モデル、辞書の条件の一覧。依存する部品を変えたら`licenses\build-licenses.ps1`で作り直す
 
