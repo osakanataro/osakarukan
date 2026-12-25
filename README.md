@@ -54,3 +54,14 @@ android\gradlew.bat -p android :app:assembleDebug
 cargo build --release -p osakarukan-android
 android\gradlew.bat -p android :app:testDebugUnitTest
 ```
+
+## ライセンス
+
+osakarukanのために作ったプログラムは、[MIT License](LICENSE-MIT)または[Apache License 2.0](LICENSE-APACHE)で使える。どちらかを選べる。
+
+次のものには、それぞれの条件が適用される。
+
+- 変換モデル（jinen-v2-xsmall）：CC BY-SA 4.0。リポジトリには含まない
+- 辞書：Mozcの条件。`third_party/mozc-dictionary`にある
+- `third_party/karukan-engine`：MITまたはApache-2.0。著作権表示はフォルダーの中にある
+- そのほかの部品：`licenses/output/licenses.txt`にまとめてある

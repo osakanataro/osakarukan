@@ -10,6 +10,7 @@ $line = '=' * 64
 function Read-Text($path) { [IO.File]::ReadAllText($path, $utf8).Replace("`r`n", "`n").Trim() }
 function Add-Part($title, $text) { [void]$out.Append("$line`n$title`n$line`n`n$text`n`n") }
 
+Add-Part "osakarukan" ("条件：MIT LicenseまたはApache License 2.0（使う人が選べます）`n対象は、osakarukanのために作ったプログラムです。下に挙げるモデル、辞書、ソフトウェアには、それぞれの条件が適用されます。`nApache License 2.0の条件文は、この一覧の終わりのほうにあります。`n`n" + (Read-Text "$root\LICENSE-MIT"))
 [void]$out.Append((Read-Text "$PSScriptRoot\header.txt") + "`n`n")
 [void]$out.Append((Read-Text "$root\third_party\mozc-dictionary\LICENSE") + "`n`n")
 [void]$out.Append((Read-Text "$root\third_party\mozc-dictionary\README.txt") + "`n`n")
