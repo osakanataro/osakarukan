@@ -37,7 +37,12 @@ internal class Composer(
     fun selectionChanged(start: Int, end: Int, composingStart: Int, composingEnd: Int) {
         // 前のキーについての通知が遅れて届くことがあるので、範囲が分からないときは何もしない
         val isOutside = composingStart >= 0 && (start < composingStart || end > composingEnd)
-        if (isComposing && isOutside) {
+        if (isOutside) finish()
+    }
+
+    /** 未確定の文字があれば、見えているとおりに確定する。 */
+    fun finish() {
+        if (isComposing) {
             connection()?.finishComposingText()
             reset()
         }

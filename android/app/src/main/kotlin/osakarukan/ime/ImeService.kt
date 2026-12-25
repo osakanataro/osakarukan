@@ -63,6 +63,13 @@ class ImeService : InputMethodService() {
         composer.selectionChanged(start, end, composingStart, composingEnd)
     }
 
+    /** 利用者が「戻る」で帯を閉じたとき。アプリが文字を確定することがあるので、こちらも合わせる。 */
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        isBarShown = false
+        composer.finish()
+    }
+
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
         val key = Keys.name(code, event.metaState, event::getUnicodeChar)
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
@@ -118,14 +125,15 @@ class ImeService : InputMethodService() {
         isOn = screen.on
         if (screen.candidates.isNotEmpty()) {
             showBar { it.show(screen) }
-        } else if (hasSwitched && isAllowed) {
+        } else if (hasSwitched && isAllowed && screen.parts.isEmpty()) {
             // 切り替わったことを、少しの間だけ知らせる
             showBar { it.showMode(if (isOn) "あ　日本語入力オン" else "A　日本語入力オフ") }
             main.postDelayed(hideBar, BAR_KEPT)
         } else {
-            // 続けて打つときに画面が動かないように、空の帯をしばらく残す
+            // 続けて打つときに画面が動かないように、空の帯をしばらく残す。
+            // 未確定の文字がある間は隠さない。Chromeは、隠れたときに文字を確定してしまう
             bar?.clear()
-            main.postDelayed(hideBar, BAR_KEPT)
+            if (screen.parts.isEmpty()) main.postDelayed(hideBar, BAR_KEPT)
         }
     }
 

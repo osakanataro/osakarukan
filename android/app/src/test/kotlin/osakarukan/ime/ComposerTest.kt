@@ -158,6 +158,19 @@ class ComposerTest {
     }
 
     @Test
+    fun textFinishedByTheApplicationIsNotDuplicated() {
+        type("kyouhaiitenkidesu")
+        composer.press("Space")
+        // Chromeは、IMEのウィンドウが隠れると自分で確定する
+        connection.finishComposingText()
+        composer.finish()
+        assertEquals("今日はいい天気です", text)
+        type("a")
+        assertEquals("今日はいい天気ですあ", text)
+        assertEquals("あ", composing)
+    }
+
+    @Test
     fun privateFieldsAreNotLearned() {
         Engine.setPrivate(true)
         type("kanji")
