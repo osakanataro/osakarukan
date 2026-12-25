@@ -2,7 +2,7 @@
 
 ローカルCPUで動く小型LLMを使った、日本語IME。Windows 11とGooglebook OS（Android）向けに開発中。
 
-変換データを外部に送らない。現在は開発中の版で、Windows 11のメモ帳などで試せる段階。要件と経過は[要件定義書](docs/要件定義書.md)にある。
+変換データを外部に送らない。現在は開発中の版。Windowsでは64bitアプリだけに対応し、32bitアプリでは使えない。要件と経過は[要件定義書](docs/要件定義書.md)にある。
 
 変換エンジンの一部に[karukan](https://github.com/togatoga/karukan)（MITまたはApache-2.0）を使っている。osakarukanは独立したソフトウェアで、karukanの公式版ではない。
 
