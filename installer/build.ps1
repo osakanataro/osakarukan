@@ -10,7 +10,23 @@ $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version =
 
 function Invoke-Checked { param([string]$Exe, [string[]]$Arguments) & $Exe @Arguments; if ($LASTEXITCODE) { throw "$Exe : $LASTEXITCODE" } }
 
+# ビルドしたPCのフォルダー名には利用者の名前が入る。プログラムに残さない
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
+$folders = @{ $cargo = 'cargo'; $root = 'osakarukan'; $target = 'target' }
+$before = $env:CARGO_ENCODED_RUSTFLAGS, $env:CL
+$env:CARGO_ENCODED_RUSTFLAGS = ($folders.Keys | ForEach-Object { "--remap-path-prefix=$_=$($folders[$_])" }) -join [char]0x1f
+$env:CL = ($folders.Keys | ForEach-Object { "/d1trimfile:`"$_\\`"" }) -join ' '
+
 Invoke-Checked cargo @('build', '--release', '-p', 'osakarukan-server', '-p', 'osakarukan-tsf', '-p', 'osakarukan-settings')
+$env:CARGO_ENCODED_RUSTFLAGS, $env:CL = $before
+
+foreach ($name in 'osakarukan-server.exe', 'osakarukan.dll', 'osakarukan-settings.exe') {
+    $bytes = [IO.File]::ReadAllBytes("$target\release\$name")
+    foreach ($encoding in [Text.Encoding]::GetEncoding(28591), [Text.Encoding]::Unicode) {
+        $text = $encoding.GetString($bytes).Replace('/', '\')
+        if ($text.IndexOf($HOME, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "ビルドしたPCのフォルダー名が残っています：$name" }
+    }
+}
 
 # Visual C++のランタイムは同梱しない。ビルドに使った版以上が入っているかを、インストーラーが調べる
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

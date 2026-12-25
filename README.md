@@ -94,6 +94,7 @@ powershell -ExecutionPolicy Bypass -File installer\build.ps1
 
 - インストールには管理者権限が要る。署名していないので、Windowsが警告を出すことがある
 - Visual C++のランタイムは同梱しない。入っていないPCでは、インストーラーがMicrosoftの配布ページを開く
+- ビルドしたPCのフォルダー名は、プログラムに残さない。残っていれば、作らずに止まる
 - `-Inspect`を付けると、登録をせず中身だけを取り出す、検査用の版になる
 
 ### テスト
