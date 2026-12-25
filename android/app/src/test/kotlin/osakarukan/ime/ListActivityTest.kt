@@ -112,4 +112,21 @@ class ListActivityTest {
         assertEquals(words(), screen.rows())
         assertEquals("登録しました", screen.status())
     }
+
+    /** ウィンドウの大きさを変えても、書きかけの語が消えない。 */
+    @Test
+    fun resizingKeepsWhatWasTyped() {
+        val controller = Robolectric.buildActivity(WordsActivity::class.java).setup()
+        settle()
+        val activity = controller.get()
+        val typed = activity.findViewById<EditText>(WordsActivity.READING)
+        typed.setText("かきかけ")
+        val narrow = android.content.res.Configuration(activity.resources.configuration).apply {
+            screenWidthDp = 400
+            smallestScreenWidthDp = 400
+        }
+        controller.configurationChange(narrow)
+        assertEquals(activity, controller.get())
+        assertEquals("かきかけ", typed.text.toString())
+    }
 }

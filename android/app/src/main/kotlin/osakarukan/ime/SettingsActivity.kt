@@ -57,7 +57,7 @@ class SettingsActivity : Activity() {
         button("2. osakarukanに切り替える") {
             getSystemService(InputMethodManager::class.java).showInputMethodPicker()
         }
-        add(EditText(this).apply { hint = "ここで試せます。物理キーボードでは、半角/全角か Alt+` で切り替え" })
+        add(EditText(this).apply { hint = "ここで試せます。物理キーボードでは、半角/全角、Ctrl+Space、Alt+` で切り替え" })
 
         note("\nキー割り当て")
         styles = add(RadioGroup(this))

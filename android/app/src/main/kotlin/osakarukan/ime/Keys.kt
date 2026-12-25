@@ -44,6 +44,8 @@ internal object Keys {
         }
         val ctrl = isOn(KeyEvent.META_CTRL_ON)
         val shift = isOn(KeyEvent.META_SHIFT_ON)
+        // Ctrl+Shift+Spaceは、Googlebookが言語の切り替えに使う
+        if (ctrl && !shift && code == KeyEvent.KEYCODE_SPACE) return "Zenkaku"
         val prefix = if (ctrl) "Ctrl+" else ""
         val named = special[code] ?: function(code)
         if (named != null) {

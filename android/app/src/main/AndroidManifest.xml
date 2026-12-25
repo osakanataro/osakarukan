@@ -5,6 +5,10 @@
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
+    <!-- マウスとキーボードで使う端末に対応している。ないと、マウスの操作が指の操作に置き換えられることがある -->
+    <uses-feature
+        android:name="android.hardware.type.pc"
+        android:required="false" />
 
     <application
         android:allowBackup="false"
@@ -28,7 +32,7 @@
 
         <activity
             android:name=".SettingsActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="true"
             android:label="@string/settings">
             <intent-filter>
@@ -39,19 +43,19 @@
 
         <activity
             android:name=".LearnedActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
             android:label="@string/learned" />
 
         <activity
             android:name=".WordsActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
             android:label="@string/words" />
 
         <activity
             android:name=".LicensesActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
             android:label="@string/licenses" />
     </application>
