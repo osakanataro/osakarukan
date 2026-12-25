@@ -196,6 +196,15 @@ impl Dictionary {
         start..end
     }
 
+    /// 読みが`prefix`で始まる語。`limit`種類より多ければ`None`。
+    pub fn starting(&self, prefix: &str, limit: usize) -> Option<Vec<Entry<'_>>> {
+        let range = self.starting_with(0..self.count, prefix);
+        if range.len() > limit {
+            return None;
+        }
+        Some(range.filter_map(|index| self.entry(index)).collect())
+    }
+
     pub fn exact(&self, reading: &str) -> Option<Entry<'_>> {
         let index = self.find(0..self.count, |other| other < reading);
         self.entry(index).filter(|entry| entry.reading == reading)

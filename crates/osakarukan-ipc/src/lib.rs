@@ -19,6 +19,12 @@ pub enum Request {
     /// このキーを処理するかだけを尋ねる。入力の状態は変わらない。
     Test(String),
     Press(String),
+    /// 画面キーボードのキー。`near`は、触れた場所の近くにあったほかのキーと、
+    /// それを押すつもりだったと考えるときの費用。
+    Touch {
+        key: String,
+        near: Vec<(char, u32)>,
+    },
     /// 未確定の文字を捨てる。
     Discard,
     /// アプリの文字をもう一度変換する。`Again::Ask`への答え。

@@ -105,11 +105,11 @@ class ImeService : InputMethodService() {
     }
 
     /** キーを変換エンジンに送る。アプリに渡すキーなら`false`。 */
-    private fun send(key: String): Boolean {
+    private fun send(key: String, near: List<Near> = emptyList()): Boolean {
         // エンジンを読み込み直した後でも、記録しない指定が必ず先に伝わるようにする
         Engine.setPrivate(isPrivate)
         Trace.beginSection("osakarukan key")
-        val isUsed = composer.press(key)
+        val isUsed = composer.press(key, near)
         Trace.endSection()
         Host.afterKey()
         return isUsed
@@ -123,11 +123,11 @@ class ImeService : InputMethodService() {
     }
 
     /** 画面キーボードのキー。 */
-    private fun type(name: String) {
+    private fun type(name: String, near: List<Near>) {
         val isReady = isAllowed && Host.state == Host.State.READY
         if (name == SoftKeys.MODE) {
             if (isReady) send("Zenkaku")
-        } else if (!isReady || !isOn || !send(name)) {
+        } else if (!isReady || !isOn || !send(name, near)) {
             pass(name)
         }
     }

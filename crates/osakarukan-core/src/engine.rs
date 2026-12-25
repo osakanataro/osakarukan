@@ -1,10 +1,12 @@
 //! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
 
 use anyhow::Result;
+use karukan_engine::RomajiConverter;
 
 use crate::learning::{Clause, Learning};
 use crate::predict::{self, Prediction, Words};
 use crate::sentence::{self, Segment, Sentences};
+use crate::touch::{self, Near};
 use crate::user_dictionary::UserDictionary;
 use crate::{Candidate, Converter, reading};
 
@@ -174,12 +176,25 @@ impl Engine {
         if !self.prediction {
             return Ok(Vec::new());
         }
-        let words = Words {
+        predict::search(text, expansions, &self.words(), limit)
+    }
+
+    fn words(&self) -> Words<'_> {
+        Words {
             learning: self.learning.as_ref(),
             user: self.user.as_ref(),
             dictionary: self.converter.system_dictionary(),
-        };
-        predict::search(text, expansions, &words, limit)
+        }
+    }
+
+    /// 画面キーボードで隣のキーを押したと考えたときの語。`complete`なら続きも補う。
+    pub(crate) fn corrections(
+        &self,
+        romaji: &RomajiConverter,
+        keys: &[(char, Near)],
+        complete: bool,
+    ) -> Result<Vec<Prediction>> {
+        touch::corrections(romaji, keys, &self.words(), complete)
     }
 
     fn sentences<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> Result<T> {

@@ -12,10 +12,16 @@ internal data class SoftKey(val name: String, val label: String, val width: Floa
     /** 文字を打つキー。 */
     val isCharacter: Boolean get() = name.codePointCount(0, name.length) == 1
 
+    /** 隣のキーと押し間違えたときに、直した語を探すキー。大文字は英単語なので除く。 */
+    val isCorrectable: Boolean get() = name == "-" || name.length == 1 && name[0] in 'a'..'z'
+
     private companion object {
         val REPEATED = setOf("Backspace", "Left", "Right")
     }
 }
+
+/** 触れた場所の近くにあったキーと、それを押すつもりだったと考えるときの費用。 */
+internal data class Near(val key: Char, val cost: Int)
 
 /** 英字配列（QWERTY）の画面キーボードの並び。 */
 internal object SoftKeys {

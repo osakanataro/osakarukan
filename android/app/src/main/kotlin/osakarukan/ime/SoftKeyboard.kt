@@ -8,13 +8,14 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import osakarukan.ime.SoftKeys.Look
 import osakarukan.ime.SoftKeys.Shift
 
 /**
- * 画面キーボード。[press]に、[SoftKey.name]を渡す。
+ * 画面キーボード。[press]に、[SoftKey.name]と、触れた場所の近くにあったほかの文字のキーを渡す。
  *
  * 指を離したときに打つ。離す前に次のキーに触れたら、前のキーを先に打つ。
  */
@@ -22,7 +23,7 @@ import osakarukan.ime.SoftKeys.Shift
 internal class SoftKeyboard(
     context: Context,
     private val style: CandidateStyle,
-    private val press: (String) -> Unit,
+    private val press: (String, List<Near>) -> Unit,
 ) : ViewGroup(context) {
     private inner class KeyView(var key: SoftKey) : TextView(context) {
         /** キーの間も含めた、触れる範囲。 */
@@ -39,6 +40,10 @@ internal class SoftKeyboard(
     private var active: KeyView? = null
     private var pointer = -1
     private var hasRepeated = false
+
+    /** 最後に触れた位置。 */
+    private var touchX = 0f
+    private var touchY = 0f
     private var shiftedAt = 0L
 
     var look = Look()
@@ -52,7 +57,7 @@ internal class SoftKeyboard(
         override fun run() {
             val key = active?.key ?: return
             hasRepeated = true
-            press(key.name)
+            press(key.name, emptyList())
             main.postDelayed(this, REPEAT)
         }
     }
@@ -97,7 +102,7 @@ internal class SoftKeyboard(
         view.isEnabled = key.name != SoftKeys.MODE || look.isAllowed
         view.alpha = if (view.isEnabled) 1f else 0.4f
         // 指の操作は、この部品全体で受ける。読み上げの機能からは、キーを1つずつ押せる
-        view.setOnClickListener { if (view.isEnabled) type(view.key) }
+        view.setOnClickListener { if (view.isEnabled) type(view.key, emptyList()) }
     }
 
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
@@ -144,7 +149,8 @@ internal class SoftKeyboard(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 finish()
-                begin(find(event.getX(index), event.getY(index)), event.getPointerId(index))
+                aim(event, index)
+                begin(find(touchX, touchY), event.getPointerId(index))
             }
             MotionEvent.ACTION_MOVE -> move(event)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
@@ -168,18 +174,44 @@ internal class SoftKeyboard(
         val index = event.findPointerIndex(pointer)
         val now = active ?: return
         if (index < 0) return
-        val next = find(event.getX(index), event.getY(index))
+        aim(event, index)
+        val next = find(touchX, touchY)
         if (next === now || next == null || !next.isEnabled || hasRepeated) return
         val id = pointer
         release()
         begin(next, id)
     }
 
+    private fun aim(event: MotionEvent, index: Int) {
+        touchX = event.getX(index)
+        touchY = event.getY(index)
+    }
+
+    /**
+     * 触れた場所の近くにある、[pressed]とは別の文字のキー。
+     *
+     * 指の位置は、押すつもりのキーの中心の周りにばらつくと考え、中心までの距離から費用を求める。
+     */
+    private fun near(pressed: SoftKey): List<Near> {
+        if (!pressed.isCorrectable || rowHeight == 0) return emptyList()
+        val keyWidth = width / KEYS_IN_ROW
+        fun distance(view: View): Float {
+            val x = (touchX - (view.left + view.right) / 2f) / keyWidth
+            val y = (touchY - (view.top + view.bottom) / 2f) / rowHeight
+            return x * x + y * y
+        }
+        val here = views.firstOrNull { it.key == pressed }?.let(::distance) ?: return emptyList()
+        return views.filter { it.key.isCorrectable && it.key != pressed }.mapNotNull {
+            val cost = PER_DISTANCE * (distance(it) - here).coerceAtLeast(0f)
+            if (cost > MAX_COST) null else Near(it.key.name.single(), cost.toInt())
+        }
+    }
+
     private fun finish() {
         val key = active?.key
         val isDone = hasRepeated
         release()
-        if (key != null && !isDone) type(key)
+        if (key != null && !isDone) type(key, near(key))
     }
 
     private fun release() {
@@ -195,13 +227,13 @@ internal class SoftKeyboard(
         release()
     }
 
-    private fun type(key: SoftKey) {
+    private fun type(key: SoftKey, near: List<Near>) {
         when (key.name) {
             SoftKeys.SHIFT -> shift()
             SoftKeys.LETTERS, SoftKeys.SYMBOLS, SoftKeys.MORE ->
                 look = look.copy(page = key.name, shift = Shift.OFF)
             else -> {
-                press(key.name)
+                press(key.name, near)
                 if (key.isCharacter && look.shift == Shift.ONCE) look = look.copy(shift = Shift.OFF)
             }
         }
@@ -224,6 +256,12 @@ internal class SoftKeyboard(
         private const val ROW = 56
         private const val MAX_SCREEN = 40
         private const val GAP = 3
+        private const val KEYS_IN_ROW = 10f
+
+        /** 押し間違いの費用。変換エンジンの辞書と同じ尺度（-500・log 確率）。ばらつきは、キーの幅の0.35倍とみなす。 */
+        private const val PER_DISTANCE = 2040f
+        private const val MAX_COST = 3000f
+
         const val REPEAT_AFTER = 400L
         const val REPEAT = 50L
         const val DOUBLE = 400L

@@ -18,9 +18,9 @@ internal class Composer(
     private var isComposing = false
 
     /** キーを処理したら`true`。`false`なら、キーをアプリに渡す。 */
-    fun press(key: String): Boolean {
+    fun press(key: String, near: List<Near> = emptyList()): Boolean {
         val connection = connection() ?: return false
-        var reply = send(Protocol.press(key)) ?: return false
+        var reply = send(if (near.isEmpty()) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
         if (reply.again == Again.Ask) {
             reply = reconvert(connection) ?: return false
         }

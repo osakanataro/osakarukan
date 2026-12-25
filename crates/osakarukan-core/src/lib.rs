@@ -26,6 +26,7 @@ pub mod protect;
 mod reading;
 pub mod sentence;
 pub mod settings;
+pub mod touch;
 pub mod user_dictionary;
 
 /// LLMの探索数の初期値。応答時間を優先し、足りない候補は辞書で補う。

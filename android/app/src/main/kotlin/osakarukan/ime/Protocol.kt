@@ -55,6 +55,12 @@ internal object Protocol {
 
     fun press(key: String): String = JSONObject().put("Press", key).toString()
 
+    /** 画面キーボードのキー。 */
+    fun touch(key: String, near: List<Near>): String {
+        val others = JSONArray(near.map { JSONArray().put("${it.key}").put(it.cost) })
+        return JSONObject().put("Touch", JSONObject().put("key", key).put("near", others)).toString()
+    }
+
     fun reconvert(selected: String, before: String): String {
         val text = JSONObject().put("selected", selected).put("before", before)
         return JSONObject().put("Reconvert", text).toString()

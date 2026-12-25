@@ -587,3 +587,95 @@ fn part_of_a_reconversion_can_be_committed() {
     assert_eq!(keyboard.shown(), "かく");
     assert_eq!(keyboard.press("Space Enter"), "書く");
 }
+
+#[test]
+fn romaji_continues_after_a_wrong_key_is_deleted() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.press("r y o u k j");
+    assert_eq!(keyboard.shown(), "りょうkj");
+    keyboard.press("Backspace a");
+    assert_eq!(keyboard.shown(), "りょうか");
+    // かなを消して、ローマ字が残ったときも同じ
+    keyboard.press("Escape Escape k y j Backspace o");
+    assert_eq!(keyboard.shown(), "きょ");
+    keyboard.press("Escape Escape k j a Backspace Backspace a");
+    assert_eq!(keyboard.shown(), "か");
+    // ほかの文字を消しても、ローマ字ではない文字はそのまま
+    keyboard.press("Escape Escape n k Backspace a");
+    assert_eq!(keyboard.shown(), "んあ");
+}
+
+/// 画面キーボードで打つ。どのキーも、`near`にある隣のキーに近い場所に触れたとする。
+fn touch(keyboard: &mut Keyboard, keys: &str, near: &[(char, &str)]) {
+    for key in keys.chars() {
+        let others = near.iter().find(|(c, _)| *c == key).map_or("", |n| n.1);
+        let near = others.chars().map(|c| (c, 1000)).collect();
+        let press = Press::new(Key::Char(key));
+        keyboard
+            .input
+            .touch(&mut keyboard.engine, press, near)
+            .unwrap();
+    }
+}
+
+fn surfaces(keyboard: &Keyboard) -> Vec<String> {
+    let view = keyboard.input.view();
+    view.candidates.into_iter().map(|c| c.surface).collect()
+}
+
+const NEAR: &[(char, &str)] = &[
+    ('j', "k"),
+    ('k', "j"),
+    ('s', "a"),
+    ('a', "s"),
+    ('u', "i"),
+    ('i', "u"),
+];
+
+#[test]
+fn a_neighbouring_key_is_corrected_in_predictions() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    // 「kaigi」の「k」と「i」を1か所ずつ間違える
+    for wrong in ["jaigi", "kaugi", "kaigu", "ksigi"] {
+        touch(&mut keyboard, wrong, NEAR);
+        assert!(surfaces(&keyboard).contains(&"会議".to_string()), "{wrong}");
+        keyboard.press("Escape Escape");
+    }
+    // 打っている途中でも、続きを補う
+    touch(&mut keyboard, "jaigis", NEAR);
+    assert!(surfaces(&keyboard).contains(&"会議室".to_string()));
+    keyboard.press("Escape Escape");
+    // 物理キーボードでは直さない
+    keyboard.press("j a i g i");
+    assert!(surfaces(&keyboard).is_empty());
+}
+
+#[test]
+fn a_corrected_prediction_is_learned_with_the_right_reading() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    touch(&mut keyboard, "jaigi", NEAR);
+    let index = surfaces(&keyboard)
+        .iter()
+        .position(|s| s == "会議")
+        .unwrap();
+    let committed = keyboard.press(&format!("Tab {}", index + 1));
+    assert_eq!(committed, "会議");
+    assert_eq!(
+        keyboard.learned(),
+        [("かいぎ".into(), "会議".into(), false)]
+    );
+}
+
+#[test]
+fn a_neighbouring_key_is_corrected_in_candidates_without_learning() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    touch(&mut keyboard, "kaugi", NEAR);
+    keyboard.press("Space Space");
+    let index = surfaces(&keyboard)
+        .iter()
+        .position(|s| s == "会議")
+        .unwrap();
+    keyboard.press(&format!("{}", index + 1));
+    assert_eq!(keyboard.press("Enter"), "会議");
+    assert!(keyboard.learned().is_empty());
+}

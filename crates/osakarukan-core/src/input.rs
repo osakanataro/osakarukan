@@ -4,6 +4,7 @@
 //! OSごとの層は、`press`にキーを渡し、確定した文字をアプリに送り、`view`を画面に出す。
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use anyhow::Result;
 use karukan_engine::kana::katakana_to_half_width;
@@ -14,6 +15,7 @@ use crate::engine::Engine;
 use crate::keymap::{Command, Key, Keymap, Press, State, Style};
 use crate::predict::{self, Prediction};
 use crate::sentence::Segment;
+use crate::touch::Near;
 use crate::{Candidate, Source};
 
 /// 一度に見せる候補の数。数字キーで選べる数でもある。
@@ -111,6 +113,8 @@ struct Letter {
     shown: String,
     /// この文字を打ったキー。「きょ」のように2文字になるときは、先頭の文字だけが持つ。
     typed: String,
+    /// `typed`の1文字ごとの、近くにあったキー。物理キーボードでは空。
+    near: Vec<Near>,
 }
 
 pub struct Input {
@@ -127,10 +131,16 @@ pub struct Input {
     cursor: usize,
     /// カーソルの位置にある、かなになっていないローマ字。
     pending: String,
+    /// `pending`の1文字ごとの、近くにあったキー。
+    pending_near: Vec<Near>,
+    /// 今押したキーの近くにあったキー。
+    near: Near,
     predictions: Vec<Prediction>,
     segments: Vec<Segment>,
     current: usize,
     candidates: Vec<Candidate>,
+    /// `candidates`のうち、押し間違いを直したものの範囲。
+    corrected: Range<usize>,
     /// `predictions`か`candidates`の中で選んでいる位置。
     selected: usize,
     /// 直前のキーで確定し、学習した。
@@ -154,10 +164,13 @@ impl Input {
             letters: Vec::new(),
             cursor: 0,
             pending: String::new(),
+            pending_near: Vec::new(),
+            near: Near::new(),
             predictions: Vec::new(),
             segments: Vec::new(),
             current: 0,
             candidates: Vec::new(),
+            corrected: 0..0,
             selected: 0,
             just_learned: false,
             recent: VecDeque::new(),
@@ -252,7 +265,16 @@ impl Input {
         }
     }
 
+    /// 画面キーボードのキーを処理する。`near`は、触れた場所の近くにあったほかのキー。
+    pub fn touch(&mut self, engine: &mut Engine, press: Press, near: Near) -> Result<Response> {
+        self.near = near;
+        let response = self.press(engine, press);
+        self.near.clear();
+        response
+    }
+
     fn type_char(&mut self, engine: &mut Engine, c: char) -> Result<Response> {
+        let near = std::mem::take(&mut self.near);
         let mut commit = String::new();
         if matches!(self.state, State::Predicting | State::Converting) {
             if let Some(index) = self.numbered(c) {
@@ -262,6 +284,7 @@ impl Input {
         }
         if self.mode.is_kana() && !self.word && !c.is_ascii_uppercase() {
             self.pending.push(c);
+            self.pending_near.push(near);
             let converted = self.romaji.convert(&self.pending);
             self.pending = converted.pending;
             for span in converted.spans {
@@ -269,6 +292,7 @@ impl Input {
             }
         } else {
             self.settle();
+            self.pending_near.push(near);
             self.word |= self.mode.is_kana();
             let text = if self.mode == Mode::FullAlphanumeric {
                 to_full_width(&c.to_string())
@@ -352,15 +376,19 @@ impl Input {
             }
 
             Backspace => {
-                if self.pending.pop().is_none() && self.cursor > 0 {
+                if self.pending.pop().is_some() {
+                    self.pending_near.pop();
+                } else if self.cursor > 0 {
                     self.cursor -= 1;
                     self.remove(self.cursor);
                 }
+                self.resume();
                 self.after_edit(engine)?;
             }
             Delete => {
                 self.settle();
                 self.remove(self.cursor);
+                self.resume();
                 self.after_edit(engine)?;
             }
             CursorLeft | CursorRight | CursorStart | CursorEnd => {
@@ -451,6 +479,8 @@ impl Input {
     /// カーソルの位置に、`keys`で打った文字を入れる。
     fn insert(&mut self, text: &str, keys: &str) {
         let mut typed = keys.to_string();
+        let count = keys.chars().count().min(self.pending_near.len());
+        let mut near: Vec<Near> = self.pending_near.drain(..count).collect();
         for c in text.chars() {
             let reading = self.romaji.settle_char(c);
             // 英数字は打ったとおりの幅にする
@@ -463,6 +493,7 @@ impl Input {
                 reading,
                 shown: self.mode.show(&reading.to_string()),
                 typed: std::mem::take(&mut typed),
+                near: std::mem::take(&mut near),
             };
             self.letters.insert(self.cursor, letter);
             self.cursor += 1;
@@ -493,9 +524,51 @@ impl Input {
         if end - start > 1 {
             for letter in &mut self.letters[start..end] {
                 letter.typed = letter.reading.to_string();
+                letter.near.clear();
             }
         }
         self.letters.remove(index);
+    }
+
+    /// カーソルの前にローマ字のまま残った文字を、続きを打てばかなになる状態に戻す。
+    ///
+    /// 「kj」と打つと「k」は確定するが、「j」を消した後の「a」は「か」にする。
+    fn resume(&mut self) {
+        if self.word || !self.mode.is_kana() || !self.pending.is_empty() {
+            return;
+        }
+        let is_raw = |letter: &&Letter| {
+            let mut typed = letter.typed.chars();
+            matches!((typed.next(), typed.next()), (Some(c), None)
+                if c.is_ascii_lowercase() && self.romaji.settle_char(c) == letter.reading)
+        };
+        let before = &self.letters[..self.cursor];
+        let start = self.cursor - before.iter().rev().take_while(is_raw).count();
+        let keys =
+            |from: usize| -> String { before[from..].iter().map(|l| l.typed.as_str()).collect() };
+        let found = (start..self.cursor)
+            .find(|from| !self.romaji.pending_expansions(&keys(*from)).is_empty());
+        if let Some(from) = found {
+            self.pending = keys(from);
+            for letter in self.letters.drain(from..self.cursor) {
+                self.pending_near
+                    .push(letter.near.into_iter().next().unwrap_or_default());
+            }
+            self.cursor = from;
+        }
+    }
+
+    /// `letters`と打ちかけのローマ字を打ったキー。
+    fn keys(letters: &[Letter]) -> Vec<(char, Near)> {
+        let each = letters.iter().flat_map(|letter| {
+            let near = letter
+                .near
+                .iter()
+                .cloned()
+                .chain(std::iter::repeat(Near::new()));
+            letter.typed.chars().zip(near)
+        });
+        each.collect()
     }
 
     fn after_edit(&mut self, engine: &mut Engine) -> Result<()> {
@@ -517,6 +590,53 @@ impl Input {
             self.predictions =
                 engine.predict(&self.reading(), &expansions, predict::DEFAULT_LIMIT)?;
         }
+        if engine.is_prediction_enabled() {
+            self.add_corrections(engine)?;
+        }
+        Ok(())
+    }
+
+    /// 押し間違いを直した語を、予測の2件目の後に加える。打ったとおりの予測が多ければ2件までにする。
+    fn add_corrections(&mut self, engine: &Engine) -> Result<()> {
+        const AFTER: usize = 2;
+        let mut keys = Self::keys(&self.letters);
+        keys.extend(self.pending.chars().zip(self.pending_near.iter().cloned()));
+        let mut found = engine.corrections(&self.romaji, &keys, true)?;
+        let shown = &self.predictions;
+        found.retain(|word| shown.iter().all(|p| p.surface != word.surface));
+        if shown.len() > AFTER {
+            found.truncate(2);
+        }
+        let at = AFTER.min(shown.len());
+        self.predictions.splice(at..at, found);
+        Ok(())
+    }
+
+    /// 選んでいる文節の押し間違いを直した語を、候補の最初のページに加える。
+    fn correct_candidates(&mut self, engine: &Engine) -> Result<()> {
+        const AFTER: usize = 4;
+        let start = length_of(&self.segments[..self.current]);
+        let segment = &self.segments[self.current];
+        // 助詞などは、打ったとおりに残す
+        let word = segment
+            .word()
+            .map_or(segment.reading.as_str(), |w| w.reading.as_str());
+        let Some(tail) = segment.reading.strip_prefix(word) else {
+            return Ok(());
+        };
+        let keys = Self::keys(&self.letters[start..start + word.chars().count()]);
+        let found = engine.corrections(&self.romaji, &keys, false)?;
+        let mut found: Vec<Candidate> = found
+            .into_iter()
+            .map(|word| Candidate {
+                surface: word.surface + tail,
+                source: word.source,
+            })
+            .collect();
+        found.retain(|word| self.candidates.iter().all(|c| c.surface != word.surface));
+        let at = AFTER.min(self.candidates.len());
+        self.corrected = at..at + found.len();
+        self.candidates.splice(at..at, found);
         Ok(())
     }
 
@@ -524,9 +644,11 @@ impl Input {
     fn reset(&mut self) {
         self.letters.clear();
         self.pending.clear();
+        self.pending_near.clear();
         self.predictions.clear();
         self.segments.clear();
         self.candidates.clear();
+        self.corrected = 0..0;
         self.cursor = 0;
         self.current = 0;
         self.selected = 0;
@@ -655,6 +777,7 @@ impl Input {
                 reading: c,
                 shown: c.to_string(),
                 typed: c.to_string(),
+                near: Vec::new(),
             })
             .collect();
         self.cursor = self.letters.len();
@@ -706,6 +829,7 @@ impl Input {
     fn focus(&mut self, index: usize) {
         self.current = index;
         self.candidates.clear();
+        self.corrected = 0..0;
         self.selected = 0;
     }
 
@@ -728,6 +852,7 @@ impl Input {
         let is_first = self.candidates.is_empty();
         if is_first {
             self.candidates = engine.candidates(&self.segments, self.current, &self.context)?;
+            self.correct_candidates(engine)?;
         }
         let count = self.candidates.len();
         if count == 0 {
@@ -746,6 +871,13 @@ impl Input {
 
     fn select(&mut self, engine: &mut Engine, index: usize) {
         self.selected = index;
+        if self.corrected.contains(&index) {
+            // 打った読みとは違う語なので、学習しない
+            let surface = self.candidates[index].surface.clone();
+            let segment = &mut self.segments[self.current];
+            *segment = Segment::plain(&segment.reading, surface, false);
+            return;
+        }
         engine.choose(&mut self.segments, self.current, &self.candidates[index]);
     }
 

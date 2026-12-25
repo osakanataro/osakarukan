@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.TextView
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,12 +20,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = android.app.Application::class, qualifiers = "w600dp-h960dp")
 class SoftKeyboardTest {
     private val typed = mutableListOf<String>()
+    private var near = emptyList<Near>()
     private lateinit var keyboard: SoftKeyboard
 
     @Before
     fun open() {
         val context = RuntimeEnvironment.getApplication()
-        keyboard = SoftKeyboard(context, CandidateStyle(context), typed::add)
+        keyboard = SoftKeyboard(context, CandidateStyle(context), { name, others -> typed += name; near = others })
         val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         keyboard.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY), free)
         keyboard.layout(0, 0, WIDTH, keyboard.measuredHeight)
@@ -128,6 +130,24 @@ class SoftKeyboardTest {
         touch(MotionEvent.ACTION_DOWN, center("s"))
         touch(MotionEvent.ACTION_CANCEL, center("s"))
         assertEquals(listOf("d"), typed)
+    }
+
+    @Test
+    fun nearbyKeysDependOnThePlaceTouched() {
+        fun costs() = near.associate { it.key to it.cost }
+        tap("t")
+        assertEquals(setOf('r', 'y', 'g'), costs().keys)
+        // 「r」との境目に触れたら、「r」のつもりだった可能性が高い
+        val edge = key("t").left + 1f to center("t").second
+        touch(MotionEvent.ACTION_DOWN, edge)
+        touch(MotionEvent.ACTION_UP, edge)
+        assertEquals("t", typed.last())
+        assertTrue("${costs()}", costs().getValue('r') < 500 && 'y' !in costs())
+        // 文字ではないキーは、押し間違いとして扱わない
+        tap("⌫")
+        assertEquals(emptyList<Near>(), near)
+        tap("m")
+        assertTrue(near.all { it.key in 'a'..'z' || it.key == '-' })
     }
 
     @Test

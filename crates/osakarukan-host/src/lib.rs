@@ -23,9 +23,13 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
                 }
             }
         }
-        Request::Press(key) => {
+        Request::Press(key) | Request::Touch { key, .. } => {
             if let Ok(press) = Press::parse(key) {
-                match input.press(engine, press) {
+                let near = match request {
+                    Request::Touch { near, .. } => near.clone(),
+                    _ => Vec::new(),
+                };
+                match input.touch(engine, press, near) {
                     Ok(response) => {
                         reply.consumed = response.consumed;
                         reply.commit = response.commit;

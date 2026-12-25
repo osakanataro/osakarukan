@@ -105,6 +105,21 @@ class ComposerTest {
         }
     }
 
+    /** 「ryoukai」の1文字を、隣のキーと押し間違えたとき。 */
+    @Test
+    fun aNeighbouringKeyIsCorrected() {
+        val near = mapOf('t' to Near('r', 1000), 'o' to Near('i', 1000))
+        for (keys in listOf("tyoukai", "ryoukao")) {
+            for (key in keys) assertTrue(composer.press("$key", listOfNotNull(near[key])))
+            assertTrue(keys, screen!!.candidates.any { it.text == "了解" })
+            repeat(2) { composer.press("Escape") }
+        }
+        type("ryoukj")
+        composer.press("Backspace")
+        type("a")
+        assertEquals("りょうか", composing)
+    }
+
     @Test
     fun escapeRemovesEverythingTyped() {
         type("kanji")

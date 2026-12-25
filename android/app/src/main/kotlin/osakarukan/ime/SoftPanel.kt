@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 internal class SoftPanel(
     context: Context,
     choose: (Int) -> Unit,
-    press: (String) -> Unit,
+    press: (String, List<Near>) -> Unit,
 ) : LinearLayout(context) {
     private val style = CandidateStyle(context)
     private val bar = CandidateBar(context, style, choose)
