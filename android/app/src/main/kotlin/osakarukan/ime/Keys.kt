@@ -28,6 +28,13 @@ internal object Keys {
         KeyEvent.KEYCODE_PAGE_DOWN to "PageDown",
     )
 
+    /** Googlebookで、ほかの言語やキーボードに切り替えるキー。 */
+    fun isNextKeyboard(code: Int, meta: Int): Boolean {
+        val both = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
+        val others = KeyEvent.META_ALT_ON or KeyEvent.META_META_ON
+        return code == KeyEvent.KEYCODE_SPACE && meta and (both or others) == both
+    }
+
     /**
      * 変換エンジンが扱わないキーなら`null`。
      *
@@ -44,8 +51,7 @@ internal object Keys {
         }
         val ctrl = isOn(KeyEvent.META_CTRL_ON)
         val shift = isOn(KeyEvent.META_SHIFT_ON)
-        // Ctrl+Shift+Spaceは、Googlebookが言語の切り替えに使う
-        if (ctrl && !shift && code == KeyEvent.KEYCODE_SPACE) return "Zenkaku"
+        if (ctrl && code == KeyEvent.KEYCODE_SPACE) return if (shift) null else "Zenkaku"
         val prefix = if (ctrl) "Ctrl+" else ""
         val named = special[code] ?: function(code)
         if (named != null) {

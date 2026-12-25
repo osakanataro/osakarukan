@@ -97,7 +97,7 @@ internal class CandidateBar(
         row.removeAllViews()
         style.items(screen, SPACE, choose).forEach(row::addView)
         val selected = screen.selected?.let(row::getChildAt)
-        post { scrollTo(((selected?.right ?: 0) - width).coerceAtLeast(0), 0) }
+        post { scrollTo(((selected?.right ?: 0) - (width - paddingLeft - paddingRight)).coerceAtLeast(0), 0) }
     }
 
     fun showNote(text: String) {

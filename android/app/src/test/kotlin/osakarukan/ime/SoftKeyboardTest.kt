@@ -166,6 +166,21 @@ class SoftKeyboardTest {
         assertEquals(listOf("確定", "変換"), listOf("Enter", "Space").map(busy::get))
     }
 
+    /** Googlebookのような横に長い画面では、広がりすぎずに中央に置く。 */
+    @Test
+    fun wideScreensKeepTheKeysTogether() {
+        val context = RuntimeEnvironment.getApplication()
+        val panel = SoftPanel(context, {}, { _, _ -> })
+        for (screen in listOf(600, 1824)) {
+            val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            panel.measure(View.MeasureSpec.makeMeasureSpec(screen, View.MeasureSpec.EXACTLY), free)
+            panel.layout(0, 0, screen, panel.measuredHeight)
+            assertEquals(minOf(screen, SoftKeyboard.MAX_WIDTH), panel.keyboard.width)
+            assertEquals((screen - panel.keyboard.width) / 2, panel.keyboard.left)
+            assertEquals(panel.keyboard.left, panel.getChildAt(0).paddingLeft)
+        }
+    }
+
     private companion object {
         const val WIDTH = 600
     }

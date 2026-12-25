@@ -42,7 +42,10 @@ class KeysTest {
     fun ctrlSpaceSwitchesKeyboardsWithoutJapaneseKeys() {
         assertEquals("Zenkaku", name(KeyEvent.KEYCODE_SPACE, KeyEvent.META_CTRL_ON))
         val both = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
-        assertEquals("Ctrl+Shift+Space", name(KeyEvent.KEYCODE_SPACE, both))
+        assertNull(name(KeyEvent.KEYCODE_SPACE, both))
+        assertTrue(Keys.isNextKeyboard(KeyEvent.KEYCODE_SPACE, both or KeyEvent.META_CTRL_LEFT_ON))
+        assertFalse(Keys.isNextKeyboard(KeyEvent.KEYCODE_SPACE, both or KeyEvent.META_ALT_ON))
+        assertFalse(Keys.isNextKeyboard(KeyEvent.KEYCODE_SPACE, KeyEvent.META_CTRL_ON))
         assertNull(name(KeyEvent.KEYCODE_SPACE, KeyEvent.META_META_ON))
     }
 

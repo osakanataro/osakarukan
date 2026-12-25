@@ -108,7 +108,9 @@ internal class SoftKeyboard(
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val limit = resources.displayMetrics.heightPixels * MAX_SCREEN / 100 / rowCount
         rowHeight = style.pixels(ROW).coerceAtMost(limit)
-        setMeasuredDimension(MeasureSpec.getSize(widthSpec), rowHeight * rowCount)
+        // 横に長い画面では、キーが平たく、遠くなりすぎないようにする
+        val width = MeasureSpec.getSize(widthSpec).coerceAtMost(style.pixels(MAX_WIDTH))
+        setMeasuredDimension(width, rowHeight * rowCount)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = place(right - left)
@@ -255,6 +257,9 @@ internal class SoftKeyboard(
         /** 1段の高さ（dp）と、画面の高さに占める割合の上限（%）。 */
         private const val ROW = 56
         private const val MAX_SCREEN = 40
+
+        /** 横幅の上限（dp）。 */
+        const val MAX_WIDTH = 960
         private const val GAP = 3
         private const val KEYS_IN_ROW = 10f
 

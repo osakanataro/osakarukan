@@ -2,12 +2,14 @@ package osakarukan.ime
 
 import android.graphics.Rect
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Trace
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -92,6 +94,11 @@ class ImeService : InputMethodService() {
     }
 
     override fun onKeyDown(code: Int, event: KeyEvent): Boolean {
+        if (Keys.isNextKeyboard(code, event.metaState)) {
+            if (event.repeatCount == 0 && !switchToNextInputMethod(false)) return super.onKeyDown(code, event)
+            held += code
+            return true
+        }
         val key = Keys.name(code, event.metaState, event::getUnicodeChar)
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
         val isPlain = !isOn && key?.length == 1
@@ -185,7 +192,22 @@ class ImeService : InputMethodService() {
 
     /** 物理キーボードがないときに出す。 */
     override fun onCreateInputView(): View =
-        SoftPanel(this, ::choose, ::type).also { panel = it }
+        SoftPanel(this, ::choose, ::type).also {
+            panel = it
+            showSystemButtons()
+        }
+
+    /**
+     * キーボードの下に出る、閉じるボタンと切り替えボタンを、背景に合う色にしてもらう。
+     *
+     * Android 15からは、ボタンの後ろにキーボードの背景が見える。それより前は、黒い帯に白で出る。
+     */
+    private fun showSystemButtons() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        val isDark = resources.configuration.isNightModeActive
+        val dark = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.window?.insetsController?.setSystemBarsAppearance(if (isDark) 0 else dark, dark)
+    }
 
     /**
      * 下端の帯は、アプリの入力欄に重ならないように場所を空けてもらう。
