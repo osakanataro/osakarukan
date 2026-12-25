@@ -17,6 +17,7 @@
 - `crates/osakarukan-settings`：Windowsの設定画面
 - `third_party/mozc-dictionary`：Mozcの辞書の出所と条件文
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
+- `licenses`：アプリに含める部品、モデル、辞書の条件の一覧。依存する部品を変えたら`licenses\build-licenses.ps1`で作り直す
 
 ## ビルドとテスト（Windows）
 

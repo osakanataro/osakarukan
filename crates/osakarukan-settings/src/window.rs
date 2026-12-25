@@ -47,6 +47,7 @@ const TABS: u16 = 100;
 const STYLE: u16 = 101;
 const PREDICTION: u16 = 102;
 const LEARNING: u16 = 103;
+const LICENSES: u16 = 104;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -277,6 +278,7 @@ impl Window {
             "変更は、すぐにすべてのアプリに反映されます。",
             (30, 225, 540, 20),
         )?;
+        button(0, LICENSES, "ライセンス...", (485, 384, 110, 28))?;
 
         edit(1, SEARCH, w!("読みか表記で検索"), (25, 48, 570, 24))?;
         self.list(
@@ -695,6 +697,11 @@ impl Window {
             (DISABLE, BN_CLICKED) => self.set_disabled(true),
             (ENABLE, BN_CLICKED) => self.set_disabled(false),
             (CLEAR, BN_CLICKED) => self.clear(),
+            (LICENSES, BN_CLICKED) => {
+                if !crate::licenses::open() {
+                    self.say("licenses.txtを開けません");
+                }
+            }
             (ADD, BN_CLICKED) => self.add_word(),
             (REMOVE, BN_CLICKED) => self.remove_words(),
             _ => {}

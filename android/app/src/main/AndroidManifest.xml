@@ -48,5 +48,11 @@
             android:configChanges="keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:label="@string/words" />
+
+        <activity
+            android:name=".LicensesActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation"
+            android:exported="false"
+            android:label="@string/licenses" />
     </application>
 </manifest>

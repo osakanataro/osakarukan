@@ -72,6 +72,7 @@ class SettingsActivity : Activity() {
         button("学習した語の一覧") { startActivity(Intent(this, LearnedActivity::class.java)) }
         button("ユーザー辞書") { startActivity(Intent(this, WordsActivity::class.java)) }
         clear = button("学習した記録をすべて削除...", ::confirmClear)
+        button("ライセンス") { startActivity(Intent(this, LicensesActivity::class.java)) }
 
         styles.setOnCheckedChangeListener { _, _ -> change() }
         val changed = CompoundButton.OnCheckedChangeListener { _, _ -> change() }

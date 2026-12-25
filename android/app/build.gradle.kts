@@ -20,6 +20,8 @@ android {
 
     // リポジトリに含めないモデルと辞書：model.gguf、tokenizer.json、mozc.dict
     sourceSets["main"].assets.directories.add("../../models")
+    // licenses/build-licenses.ps1で作る、部品などの条件の一覧
+    sourceSets["main"].assets.directories.add("../../licenses/output")
 
     androidResources {
         // すでに小さく、圧縮しても縮まない

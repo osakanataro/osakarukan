@@ -3,6 +3,8 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(windows)]
+mod licenses;
+#[cfg(windows)]
 mod link;
 #[cfg(windows)]
 mod window;
