@@ -60,6 +60,11 @@ Source: "{#Stage}\licenses.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\osakarukan.dll"; DestDir: "{app}"; Flags: {#Dll}
 
 #ifndef Inspect
+; 手作業で入れた版があったときは、フォルダーがアンインストールの対象にならない
+[UninstallDelete]
+Type: dirifempty; Name: "{app}\model"
+Type: dirifempty; Name: "{app}"
+
 [Icons]
 Name: "{commonprograms}\osakarukan の設定"; Filename: "{app}\osakarukan-settings.exe"
 

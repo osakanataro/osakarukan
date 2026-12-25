@@ -107,9 +107,15 @@ pub fn unregister() -> Result<()> {
         ) {
             let _ = profiles.UnregisterProfile(&CLSID, JAPANESE, &PROFILE, 0);
         }
-        match RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(class_key())) {
-            ERROR_FILE_NOT_FOUND => Ok(()),
-            result => result.ok(),
-        }
+        // 上の2つは中身だけを消し、空のキーを残す
+        let profile = delete_tree(&format!(r"SOFTWARE\Microsoft\CTF\TIP\{{{CLSID:?}}}"));
+        delete_tree(&class_key()).and(profile)
+    }
+}
+
+fn delete_tree(path: &str) -> Result<()> {
+    match unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(path)) } {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        result => result.ok(),
     }
 }
