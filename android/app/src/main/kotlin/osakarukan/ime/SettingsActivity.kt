@@ -59,6 +59,11 @@ class SettingsActivity : Activity() {
         }
         add(EditText(this).apply { hint = "ここで試せます。物理キーボードでは、半角/全角、Ctrl+Space、Alt+` で切り替え" })
 
+        note("物理キーボードは、日本語配列として扱います。記号が刻印と違うときは、配列を選んでください。")
+        button("物理キーボードの配列を選ぶ") {
+            startActivity(Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS))
+        }
+
         note("\nキー割り当て")
         styles = add(RadioGroup(this))
         STYLES.forEachIndexed { index, (_, name) ->

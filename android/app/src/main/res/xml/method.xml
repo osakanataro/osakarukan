@@ -1,10 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  physicalKeyboardHint...は、物理キーボードを日本語配列として扱ってもらうための指定。
+  ないと英語配列とみなされ、半角/全角キーが「`」になり、記号の位置も変わる。
+  英語配列のキーボードでは、使う人がAndroidの設定で配列を選ぶ。
+
+  subtypeIdを省くと、指定を変えてもAndroidが同じ項目とみなし、記憶した古い配列を使い続けることがある。
+  指定を変えるときは、番号も変える。
+-->
 <input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:settingsActivity="osakarukan.ime.SettingsActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
         android:imeSubtypeLocale="ja_JP"
         android:imeSubtypeMode="keyboard"
         android:label="@string/japanese"
-        android:languageTag="ja" />
+        android:languageTag="ja"
+        android:physicalKeyboardHintLanguageTag="ja-Latn-JP"
+        android:physicalKeyboardHintLayoutType="extended"
+        android:subtypeId="1"
+        tools:targetApi="34" />
 </input-method>

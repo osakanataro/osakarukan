@@ -30,6 +30,19 @@
                 android:resource="@xml/method" />
         </service>
 
+        <!-- 日本語配列はAndroid自体にはない。Gboardのものも選べるが、ない端末でも使えるように自分で用意する -->
+        <receiver
+            android:name=".LayoutReceiver"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.hardware.input.action.QUERY_KEYBOARD_LAYOUTS" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.input.metadata.KEYBOARD_LAYOUTS"
+                android:resource="@xml/keyboard_layouts" />
+        </receiver>
+
         <activity
             android:name=".SettingsActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"

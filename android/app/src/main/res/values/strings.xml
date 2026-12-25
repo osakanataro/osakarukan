@@ -6,4 +6,5 @@
     <string name="learned">学習した語</string>
     <string name="words">ユーザー辞書</string>
     <string name="licenses">ライセンス</string>
+    <string name="japanese_layout">日本語（JIS）</string>
 </resources>

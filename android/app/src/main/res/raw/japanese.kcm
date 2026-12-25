@@ -1,0 +1,126 @@
+# Japanese (JIS, 109 keys). Letters and the other keys come from the generic layout.
+#
+# The numbers are Linux key codes. Android has no Japanese layout of its own, and treats
+# these keys as a US keyboard: Hankaku/Zenkaku would type "`".
+
+type OVERLAY
+
+map key 41 ZENKAKU_HANKAKU
+map key 89 RO
+map key 92 HENKAN
+map key 93 KATAKANA_HIRAGANA
+map key 94 MUHENKAN
+map key 124 YEN
+
+key 1 {
+    label:  '1'
+    base:   '1'
+    shift:  '!'
+}
+
+key 2 {
+    label:  '2'
+    base:   '2'
+    shift:  '"'
+}
+
+key 3 {
+    label:  '3'
+    base:   '3'
+    shift:  '#'
+}
+
+key 4 {
+    label:  '4'
+    base:   '4'
+    shift:  '$'
+}
+
+key 5 {
+    label:  '5'
+    base:   '5'
+    shift:  '%'
+}
+
+key 6 {
+    label:  '6'
+    base:   '6'
+    shift:  '&'
+}
+
+key 7 {
+    label:  '7'
+    base:   '7'
+    shift:  '\''
+}
+
+key 8 {
+    label:  '8'
+    base:   '8'
+    shift:  '('
+}
+
+key 9 {
+    label:  '9'
+    base:   '9'
+    shift:  ')'
+}
+
+key 0 {
+    label:  '0'
+    base:   '0'
+}
+
+key MINUS {
+    label:  '-'
+    base:   '-'
+    shift:  '='
+}
+
+key EQUALS {
+    label:  '^'
+    base:   '^'
+    shift:  '~'
+}
+
+key YEN {
+    label:  '\u00a5'
+    base:   '\u00a5'
+    shift:  '|'
+}
+
+key LEFT_BRACKET {
+    label:  '@'
+    base:   '@'
+    shift:  '`'
+}
+
+key RIGHT_BRACKET {
+    label:  '['
+    base:   '['
+    shift:  '{'
+}
+
+key SEMICOLON {
+    label:  ';'
+    base:   ';'
+    shift:  '+'
+}
+
+key APOSTROPHE {
+    label:  ':'
+    base:   ':'
+    shift:  '*'
+}
+
+key BACKSLASH {
+    label:  ']'
+    base:   ']'
+    shift:  '}'
+}
+
+key RO {
+    label:  '\\'
+    base:   '\\'
+    shift:  '_'
+}

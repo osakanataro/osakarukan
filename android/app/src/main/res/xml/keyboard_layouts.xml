@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 物理キーボードの配列。OSの設定の、osakarukanの配列の選択肢に加わる -->
+<keyboard-layouts xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <keyboard-layout
+        android:name="japanese"
+        android:keyboardLayout="@raw/japanese"
+        android:keyboardLayoutType="extended"
+        android:keyboardLocale="ja-Latn-JP"
+        android:label="@string/japanese_layout"
+        tools:targetApi="34" />
+</keyboard-layouts>
