@@ -38,6 +38,11 @@ impl Segment {
         }
     }
 
+    /// 助詞などを除いた語。
+    pub(crate) fn word(&self) -> Option<&Clause> {
+        self.stem.as_ref()
+    }
+
     /// 助詞などの、語の後に続くかな。
     fn tail(&self) -> &str {
         self.stem
@@ -346,6 +351,14 @@ pub(crate) fn learned_forms(segment: &Segment, surface: &str) -> Vec<Clause> {
         forms.push(Clause::new(stem.reading.as_str(), word));
     }
     forms
+}
+
+/// 読みと表記が分かっている文を、表記を変えずに文節に分ける。
+pub(crate) fn split(reading: &str, surface: &str, dictionary: Option<&Dictionary>) -> Vec<Segment> {
+    let tokens =
+        align(reading, surface, dictionary).unwrap_or_else(|| vec![Token::word(reading, surface)]);
+    let tokens: Vec<_> = tokens.into_iter().map(|t| (t, Source::Llm)).collect();
+    clauses_of(&tokens).iter().map(|c| segment(c)).collect()
 }
 
 /// 選んだ表記に置き換える。

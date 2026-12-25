@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, TEST_NAME};
 use osakarukan_ipc::{Manage, Preferences};
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
     DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
@@ -28,20 +28,23 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IClassFactory,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_ThreadMgr, GUID_COMPARTMENT_KEYBOARD_DISABLED,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, ITfCategoryMgr, ITfClientId,
     ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession, ITfEditSession_Impl,
-    ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgrEventSink, TF_ES_READ,
-    TF_ES_SYNC,
+    ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEx,
+    TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION, TF_TMAE_NOACTIVATETIP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
+    DispatchMessageW, FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
     PM_REMOVE, PeekMessageW,
 };
-use windows::core::{GUID, HRESULT, HSTRING, Interface, Result, implement, s, w};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PWSTR, Result, implement, s, w};
 
 const CLSID: GUID = GUID::from_u128(0x4da9ee93_cda2_401e_a2b5_ffb450ac8938);
 const PLAIN: GUID = GUID::from_u128(0xf6cdc89d_2fae_47b7_8359_2e9f1028be8d);
@@ -52,6 +55,7 @@ const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const ESCAPE: u16 = 0x1B;
 const DOWN: u16 = 0x28;
+const HENKAN: u16 = 0x1C;
 
 struct Probe(Box<dyn Fn(u32)>);
 // SAFETY: このテストはTSFを1つのスレッドだけで使う
@@ -109,9 +113,14 @@ impl App {
             let factory = IClassFactory::from_raw(factory);
             let service: ITfTextInputProcessorEx = factory.CreateInstance(None).unwrap();
 
-            let manager: ITfThreadMgr =
+            let starter: ITfThreadMgrEx =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
-            let client = manager.Activate().unwrap();
+            // PCに入っているosakarukanが動き出し、その変換プロセスとつながるのを防ぐ
+            let mut client = 0;
+            starter
+                .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+                .unwrap();
+            let manager: ITfThreadMgr = starter.cast().unwrap();
             let (document, context) = document(&manager, client);
             manager.SetFocus(&document).unwrap();
             // テキストサービスとしてのIDを渡す
@@ -203,6 +212,36 @@ impl App {
         self.read().0
     }
 
+    /// アプリの文章の`start`から`end`まで（UTF-16での位置）を選ぶ。
+    fn choose(&self, start: i32, end: i32) {
+        let context = self.context.clone();
+        let work = move |cookie| unsafe {
+            let range = context.GetStart(cookie).unwrap();
+            let mut moved = 0;
+            range
+                .ShiftEnd(cookie, end, &mut moved, std::ptr::null())
+                .unwrap();
+            range
+                .ShiftStart(cookie, start, &mut moved, std::ptr::null())
+                .unwrap();
+            let mut selection = TF_SELECTION {
+                range: std::mem::ManuallyDrop::new(Some(range)),
+                ..Default::default()
+            };
+            context
+                .SetSelection(cookie, std::slice::from_ref(&selection))
+                .unwrap();
+            std::mem::ManuallyDrop::drop(&mut selection.range);
+        };
+        let session: ITfEditSession = Read(Probe(Box::new(work))).into();
+        unsafe {
+            self.context
+                .RequestEditSession(self.client, &session, TF_ES_SYNC | TF_ES_READWRITE)
+                .unwrap()
+                .unwrap();
+        }
+    }
+
     fn is_open(&self) -> bool {
         let compartments: ITfCompartmentMgr = self.manager.cast().unwrap();
         unsafe {
@@ -229,12 +268,18 @@ fn document(manager: &ITfThreadMgr, client: u32) -> (ITfDocumentMgr, ITfContext)
 }
 
 fn candidate_window() -> Option<HWND> {
-    let window = unsafe { FindWindowW(w!("osakarukan_candidates"), None) }.ok()?;
-    // 利用者が使っているIMEの候補ウィンドウと区別する
-    let mut process = 0;
-    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
-    let is_ours = process == std::process::id();
-    (is_ours && unsafe { IsWindowVisible(window) }.as_bool()).then_some(window)
+    // 利用者が使っているIMEの候補ウィンドウもあるので、このプロセスのものを探す
+    let mut after = None;
+    while let Ok(window) = unsafe { FindWindowExW(None, after, w!("osakarukan_candidates"), None) }
+    {
+        let mut process = 0;
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+        if process == std::process::id() && unsafe { IsWindowVisible(window) }.as_bool() {
+            return Some(window);
+        }
+        after = Some(window);
+    }
+    None
 }
 
 /// ウィンドウの見た目をBMPに保存する。
@@ -304,6 +349,21 @@ fn variable(name: &str) -> PathBuf {
 struct Server(u32);
 
 impl Server {
+    /// 実行ファイルが`folder`にあるか。
+    fn is_from(&self, folder: &Path) -> bool {
+        let mut buffer = [0; 1024];
+        let mut length = buffer.len() as u32;
+        let path = unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, self.0).unwrap();
+            let name = PWSTR(buffer.as_mut_ptr());
+            QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, name, &mut length).unwrap();
+            let _ = CloseHandle(process);
+            PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize]))
+        };
+        let real = |path: &Path| path.canonicalize().unwrap();
+        real(path.parent().unwrap()) == real(folder)
+    }
+
     /// DLLが始めた変換プロセスを待つ。
     fn wait() -> Self {
         let started = Instant::now();
@@ -353,6 +413,10 @@ fn types_into_an_application_without_registration() {
 
     let app = App::new(&folder.join("osakarukan.dll"));
     let server = Server::wait();
+    assert!(
+        server.is_from(&folder),
+        "別の場所の変換プロセスとつながった"
+    );
     // モデルを読み終えるまで待つ
     std::thread::sleep(Duration::from_secs(3));
 
@@ -430,6 +494,7 @@ fn types_into_an_application_without_registration() {
     assert!(app.read().1.iter().all(|mark| *mark == GUID::zeroed()));
     let chosen = app.text();
     set("ms-ime", true);
+    let chosen = reconverts(&app, &chosen);
 
     // 未確定のまま別の欄に移ると、見えていた文字が残り、移った先には持ち込まない
     app.type_keys("ai");
@@ -557,4 +622,60 @@ fn inside_a_sandbox() {
     unsafe { app.service.Deactivate().unwrap() };
     unsafe { app.manager.Deactivate().unwrap() };
     writeln!(log, "終わり").unwrap();
+}
+
+/// 確定した文字の再変換。`before`は今の文章で、終わった後の文章を返す。
+fn reconverts(app: &App, before: &str) -> String {
+    app.slowest.take();
+    app.type_keys("kikai");
+    assert!(app.key(SPACE) && app.key(ENTER));
+    let whole = app.text();
+    let word = whole.strip_prefix(before).unwrap();
+    let length = |text: &str| text.encode_utf16().count() as i32;
+
+    // 直前に確定した文字：始めただけでは変わらず、候補が出る。やめると元のまま
+    assert!(app.key(HENKAN));
+    let (text, marks) = app.read();
+    assert_eq!(text, whole);
+    let first = marks.iter().position(|mark| *mark == FOCUSED).unwrap();
+    assert_eq!(
+        first as i32,
+        length(before),
+        "確定済みのほかの文字まで含めた"
+    );
+    assert!(candidate_window().is_some());
+    assert!(app.key(ESCAPE));
+    let (text, marks) = app.read();
+    assert_eq!(text, whole);
+    assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
+    assert!(candidate_window().is_none());
+
+    // 別の候補を選ぶと、その語だけが置き換わる
+    assert!(app.key(HENKAN) && app.key(SPACE) && app.key(ENTER));
+    let changed = app.text();
+    let other = changed.strip_prefix(before).unwrap();
+    assert_ne!(other, word);
+    println!("直前の確定の再変換 {word}→{other} {:?}", app.slowest.take());
+
+    // 選んだ文字：文の途中でも、選んだ範囲だけが置き換わる
+    assert!(changed.starts_with("今日はいい天気です"));
+    app.choose(5, 7);
+    assert!(app.key(HENKAN));
+    let (text, marks) = app.read();
+    assert_eq!(text, changed);
+    let marked = marks.iter().filter(|mark| **mark != GUID::zeroed());
+    assert_eq!(marked.count(), 2);
+    assert!(app.key(SPACE) && app.key(ENTER));
+    let replaced = app.text();
+    println!("選んだ文字の再変換 {replaced} {:?}", app.slowest.take());
+    assert!(replaced.starts_with("今日はいい") && replaced != changed);
+    assert!(replaced.ends_with(&changed["今日はいい天気".len()..]));
+
+    // 読めない文字では何もせず、キーをアプリに渡す
+    app.choose(0, 0);
+    assert!(!app.key(HENKAN));
+    assert_eq!(app.text(), replaced);
+    let end = length(&replaced);
+    app.choose(end, end);
+    replaced
 }

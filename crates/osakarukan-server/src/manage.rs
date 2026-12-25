@@ -124,6 +124,10 @@ impl Store {
                     .map(|learning| engine.learning = Some(learning)),
                 }
                 .context("学習データを削除できません")?;
+                // 再変換のために覚えた読みも残さない
+                for input in inputs.values_mut() {
+                    input.forget();
+                }
                 self.apply(engine);
                 Report::Changed(true)
             }

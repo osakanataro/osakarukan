@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use osakarukan_ipc::Reply;
+use osakarukan_ipc::{Again, Reply};
 use windows::Win32::Foundation::{E_FAIL, POINT, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{
@@ -181,6 +181,9 @@ struct Editor {
 
 impl Editor {
     fn apply(&self, cookie: u32, reply: &Reply) -> Result<()> {
+        if let Some(Again::Replace { text, before }) = &reply.again {
+            self.adopt(cookie, text, *before)?;
+        }
         if !reply.commit.is_empty() {
             let range = self.write(cookie, &reply.commit)?;
             unsafe {
@@ -242,12 +245,39 @@ impl Editor {
         }
     }
 
+    /// アプリの`text`を、未確定の文字にする。`before`ならカーソルの直前、でなければ選択範囲。
+    ///
+    /// 調べた後に文章が変わっていたら、別の文字を消さないようにエラーにする。
+    fn adopt(&self, cookie: u32, text: &str, before: bool) -> Result<()> {
+        let range = selection(&self.context, cookie)?;
+        if before {
+            let length = text.encode_utf16().count() as i32;
+            let mut moved = 0;
+            unsafe {
+                range.Collapse(cookie, TF_ANCHOR_START)?;
+                range.ShiftStart(cookie, -length, &mut moved, std::ptr::null())?;
+            }
+        }
+        if read(&range, cookie)?.as_deref() != Some(text) {
+            return Err(E_FAIL.into());
+        }
+        let composition = self.compose(cookie, &range)?;
+        *self.composition.borrow_mut() = Some(composition);
+        Ok(())
+    }
+
     fn start(&self, cookie: u32) -> Result<ITfComposition> {
         unsafe {
             let insert: ITfInsertAtSelection = self.context.cast()?;
             let range = insert.InsertTextAtSelection(cookie, TF_IAS_QUERYONLY, &[])?;
+            self.compose(cookie, &range)
+        }
+    }
+
+    fn compose(&self, cookie: u32, range: &ITfRange) -> Result<ITfComposition> {
+        unsafe {
             let context: ITfContextComposition = self.context.cast()?;
-            context.StartComposition(cookie, &range, &self.sink)
+            context.StartComposition(cookie, range, &self.sink)
         }
     }
 
@@ -275,6 +305,47 @@ impl Editor {
         unsafe { ManuallyDrop::drop(&mut selection.range) };
         result
     }
+}
+
+fn selection(context: &ITfContext, cookie: u32) -> Result<ITfRange> {
+    let mut selection = [TF_SELECTION::default()];
+    let mut count = 0;
+    unsafe { context.GetSelection(cookie, TF_DEFAULT_SELECTION, &mut selection, &mut count)? };
+    let [selection] = selection;
+    ManuallyDrop::into_inner(selection.range).ok_or(E_FAIL.into())
+}
+
+/// 再変換のために調べる長さの上限（UTF-16）。
+const MAX_TEXT: usize = 256;
+
+/// 範囲の文字。長すぎれば`None`。
+fn read(range: &ITfRange, cookie: u32) -> Result<Option<String>> {
+    let mut buffer = [0; MAX_TEXT + 1];
+    let mut length = 0;
+    unsafe { range.GetText(cookie, 0, &mut buffer, &mut length)? };
+    let length = length as usize;
+    Ok((length <= MAX_TEXT).then(|| String::from_utf16_lossy(&buffer[..length])))
+}
+
+/// 選んでいる文字と、その前の文（最大100文字）。調べられないアプリと、長すぎる選択では`None`。
+pub fn surroundings(context: &ITfContext, client: u32) -> Option<(String, String)> {
+    const BEFORE: i32 = 100;
+    let found = Rc::new(RefCell::new(None));
+    let (result, target) = (found.clone(), context.clone());
+    let work = move |cookie| {
+        let range = selection(&target, cookie)?;
+        let selected = read(&range, cookie)?;
+        let mut moved = 0;
+        unsafe {
+            range.Collapse(cookie, TF_ANCHOR_START)?;
+            range.ShiftStart(cookie, -BEFORE, &mut moved, std::ptr::null())?;
+        }
+        let before = read(&range, cookie)?.unwrap_or_default();
+        *result.borrow_mut() = selected.map(|selected| (selected, before));
+        Ok(())
+    };
+    request(context, client, TF_ES_SYNC | TF_ES_READ, Box::new(work)).ok()?;
+    found.take()
 }
 
 /// 整数のVARIANT。
@@ -318,11 +389,7 @@ pub fn is_password(context: &ITfContext, client: u32) -> bool {
 
 fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {
     unsafe {
-        let mut selection = [TF_SELECTION::default()];
-        let mut count = 0;
-        context.GetSelection(cookie, TF_DEFAULT_SELECTION, &mut selection, &mut count)?;
-        let [selection] = selection;
-        let range = ManuallyDrop::into_inner(selection.range).ok_or(E_FAIL)?;
+        let range = selection(context, cookie)?;
         let mut value = context
             .GetAppProperty(&GUID_PROP_INPUTSCOPE)?
             .GetValue(cookie, &range)?;

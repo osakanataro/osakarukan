@@ -3,6 +3,8 @@
 //!
 //! OSごとの層は、`press`にキーを渡し、確定した文字をアプリに送り、`view`を画面に出す。
 
+use std::collections::VecDeque;
+
 use anyhow::Result;
 use karukan_engine::kana::katakana_to_half_width;
 use karukan_engine::width::to_full_width;
@@ -49,6 +51,8 @@ pub struct Response {
     pub consumed: bool,
     /// アプリに送る、確定した文字。
     pub commit: String,
+    /// `true`なら、選んでいる文字とカーソルの前の文字を調べ、`Input::reconvert`に渡す。
+    pub reconvert: bool,
 }
 
 impl Response {
@@ -56,9 +60,29 @@ impl Response {
         Self {
             consumed: true,
             commit: text.into(),
+            reconvert: false,
         }
     }
 }
+
+/// 再変換で置き換える、アプリの文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub text: String,
+    /// `true`ならカーソルの直前、`false`なら選んでいる範囲にある。
+    pub before: bool,
+}
+
+/// 再変換の間だけ持つもの。
+struct Reconversion {
+    /// やめたときに戻す、元の文字。一部を確定した後は`None`。
+    original: Option<String>,
+    /// 再変換を始める前の`Input::context`。
+    context: String,
+}
+
+/// 再変換のために覚えておく、確定の回数。
+const RECENT: usize = 20;
 
 /// 未確定の文字の一部。変換中は1つが1文節。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +135,9 @@ pub struct Input {
     selected: usize,
     /// 直前のキーで確定し、学習した。
     just_learned: bool,
+    /// 最近確定した文節。新しいものが後ろ。再変換だけに使い、保存しない。
+    recent: VecDeque<Vec<Segment>>,
+    reconversion: Option<Reconversion>,
 }
 
 impl Input {
@@ -133,6 +160,8 @@ impl Input {
             candidates: Vec::new(),
             selected: 0,
             just_learned: false,
+            recent: VecDeque::new(),
+            reconversion: None,
         })
     }
 
@@ -278,6 +307,14 @@ impl Input {
         use Command::*;
         let mut commit = String::new();
         match command {
+            // 入力の状態は、アプリの文字が分かってから変える
+            Reconvert => {
+                return Ok(Response {
+                    consumed: true,
+                    reconvert: true,
+                    ..Response::default()
+                });
+            }
             TurnOn => {
                 self.state = State::Empty;
                 self.mode = Mode::Hiragana;
@@ -343,6 +380,11 @@ impl Input {
                 self.segments = engine.convert(&self.reading(), &self.context)?;
                 self.state = State::Converting;
                 self.focus(0);
+            }
+            Cancel if self.original().is_some() => {
+                // 読みではなく、元の文字に戻す
+                commit = self.original().unwrap_or_default().to_string();
+                self.reset();
             }
             Cancel => {
                 self.segments.clear();
@@ -489,6 +531,9 @@ impl Input {
         self.current = 0;
         self.selected = 0;
         self.word = false;
+        if let Some(reconversion) = self.reconversion.take() {
+            self.context = reconversion.context;
+        }
         self.state = State::Empty;
     }
 
@@ -498,15 +543,26 @@ impl Input {
             State::Off | State::Empty => return Ok(String::new()),
             State::Typing => {
                 self.settle();
-                self.letters.iter().map(|l| l.shown.as_str()).collect()
+                let text: String = self.letters.iter().map(|l| l.shown.as_str()).collect();
+                if self.mode.is_kana() && !self.word {
+                    self.remember(vec![Segment::plain(&self.reading(), text.clone(), false)]);
+                }
+                text
             }
             State::Predicting => {
-                let prediction = &self.predictions[self.selected];
-                self.just_learned = engine.commit_prediction(prediction, self.private)?;
-                prediction.surface.clone()
+                let prediction = self.predictions[self.selected].clone();
+                self.just_learned = engine.commit_prediction(&prediction, self.private)?;
+                let text = prediction.surface;
+                self.remember(vec![Segment::plain(
+                    &prediction.reading,
+                    text.clone(),
+                    false,
+                )]);
+                text
             }
             State::Converting => {
                 self.just_learned = engine.commit(&self.segments, self.private)?;
+                self.remember(self.segments.clone());
                 self.segments.iter().map(|s| s.surface.as_str()).collect()
             }
         };
@@ -524,8 +580,126 @@ impl Input {
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();
         self.letters.drain(..length_of(&done));
         self.context.push_str(&text);
+        self.remember(done);
+        if let Some(reconversion) = &mut self.reconversion {
+            reconversion.original = None;
+        }
         self.focus(0);
         Ok(text)
+    }
+
+    fn original(&self) -> Option<&str> {
+        self.reconversion.as_ref()?.original.as_deref()
+    }
+
+    /// 再変換のために、確定した文節を覚える。記録しない入力では覚えない。
+    fn remember(&mut self, segments: Vec<Segment>) {
+        if self.private || segments.is_empty() {
+            return;
+        }
+        if self.recent.len() == RECENT {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(segments);
+    }
+
+    /// 再変換のために覚えた文字を忘れる。
+    pub fn forget(&mut self) {
+        self.recent.clear();
+    }
+
+    /// アプリの文字をもう一度変換する。`selected`は選んでいる文字、`before`はその前の文。
+    ///
+    /// 何も選んでいなければ、カーソルの直前にある、最近確定した文字を対象にする。
+    /// 変換を始めたら、置き換える文字を返す。できなければ、何も変えずに`None`を返す。
+    pub fn reconvert(
+        &mut self,
+        engine: &Engine,
+        selected: &str,
+        before: &str,
+    ) -> Result<Option<Target>> {
+        if !matches!(self.state, State::Off | State::Empty) {
+            return Ok(None);
+        }
+        let (text, context, found) = if selected.is_empty() {
+            let Some(segments) = self.recent_before(before) else {
+                return Ok(None);
+            };
+            let text = surface_of(&segments);
+            let context = before[..before.len() - text.len()].to_string();
+            (text, context, Some(segments))
+        } else {
+            let found = match self.recent_selected(engine, selected) {
+                Some(segments) => Some(segments),
+                None => engine.recall(selected, before)?,
+            };
+            (selected.to_string(), before.to_string(), found)
+        };
+        let Some(mut segments) = found else {
+            return Ok(None);
+        };
+        for segment in &mut segments {
+            // 選び直さずに確定したら、学習しない
+            segment.chosen = false;
+        }
+        let candidates = engine.candidates(&segments, 0, &context)?;
+
+        if self.state == State::Off {
+            self.mode = Mode::Hiragana;
+        }
+        self.reset();
+        self.letters = segments
+            .iter()
+            .flat_map(|segment| segment.reading.chars())
+            .map(|c| Letter {
+                reading: c,
+                shown: c.to_string(),
+                typed: c.to_string(),
+            })
+            .collect();
+        self.cursor = self.letters.len();
+        self.segments = segments;
+        self.candidates = candidates;
+        self.state = State::Converting;
+        self.reconversion = Some(Reconversion {
+            original: Some(text.clone()),
+            context: std::mem::replace(&mut self.context, context),
+        });
+        Ok(Some(Target {
+            text,
+            before: selected.is_empty(),
+        }))
+    }
+
+    /// 最近確定した文字のうち、`before`の終わりにあるもの。
+    fn recent_before(&self, before: &str) -> Option<Vec<Segment>> {
+        let mut recent = self.recent.iter().rev();
+        recent
+            .find(|segments| before.ends_with(&surface_of(segments)))
+            .cloned()
+    }
+
+    /// 最近確定した文字の中に、選んだ文字と一致する文節の並びか語があれば返す。
+    fn recent_selected(&self, engine: &Engine, selected: &str) -> Option<Vec<Segment>> {
+        for segments in self.recent.iter().rev() {
+            for start in 0..segments.len() {
+                let mut length = 0;
+                for (index, segment) in segments[start..].iter().enumerate() {
+                    length += segment.surface.len();
+                    if length == selected.len() {
+                        let part = &segments[start..=start + index];
+                        if surface_of(part) == selected {
+                            return Some(part.to_vec());
+                        }
+                    }
+                }
+            }
+            let mut words = segments.iter().filter_map(Segment::word);
+            if let Some(word) = words.find(|word| word.surface == selected) {
+                return Some(engine.split(&word.reading, selected));
+            }
+        }
+        None
     }
 
     /// 選ぶ文節を変え、候補の一覧を閉じる。
@@ -707,6 +881,10 @@ fn normalize(mut press: Press) -> Press {
         key => key,
     };
     press
+}
+
+fn surface_of(segments: &[Segment]) -> String {
+    segments.iter().map(|s| s.surface.as_str()).collect()
 }
 
 /// 文節の読みの長さの合計。

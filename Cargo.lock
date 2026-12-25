@@ -755,6 +755,7 @@ dependencies = [
  "anyhow",
  "osakarukan-core",
  "osakarukan-ipc",
+ "tempfile",
 ]
 
 [[package]]

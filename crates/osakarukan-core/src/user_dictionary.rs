@@ -136,6 +136,12 @@ impl UserDictionary {
             .collect()
     }
 
+    /// 表記が一致する語の読み。
+    pub fn reading_of(&self, surface: &str) -> Option<String> {
+        let word = self.words.iter().find(|w| w.surface == surface);
+        word.map(|w| w.reading.clone())
+    }
+
     /// 読みが`text`の先頭と一致する語。
     pub fn prefixes_of(&self, text: &str) -> Vec<&Word> {
         self.words

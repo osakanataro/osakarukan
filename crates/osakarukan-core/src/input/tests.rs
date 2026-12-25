@@ -454,3 +454,136 @@ fn discard_throws_away_the_text_but_stays_on() {
     k.input.discard();
     assert_eq!(k.input.state(), State::Off);
 }
+
+#[test]
+fn reconvert_key_differs_by_style() {
+    for (style, key, other) in [
+        (Style::MsIme, "Henkan", "Shift+Henkan"),
+        (Style::Google, "Henkan", "Shift+Henkan"),
+        (Style::Atok, "Shift+Henkan", "Shift+Muhenkan"),
+    ] {
+        let mut keyboard = Keyboard::new(style);
+        let asks = |keyboard: &mut Keyboard, key: &str| {
+            let press = Press::parse(key).unwrap();
+            let response = keyboard.input.press(&mut keyboard.engine, press);
+            response.unwrap().reconvert
+        };
+        assert!(asks(&mut keyboard, key));
+        assert!(!asks(&mut keyboard, other));
+        // オフの間も使える。頼んだだけでは状態は変わらない
+        keyboard.press("Zenkaku");
+        assert!(asks(&mut keyboard, key));
+        assert_eq!(keyboard.input.state(), State::Off);
+        // 入力中は再変換にならない
+        keyboard.press("Zenkaku 'ka");
+        assert!(!asks(&mut keyboard, key));
+    }
+}
+
+#[test]
+fn last_commit_is_reconverted_with_its_reading() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    assert_eq!(keyboard.press("'kanjiwokaku Space Enter"), "漢字を書く");
+    let again = |k: &mut Keyboard, selected: &str, before: &str| {
+        k.input.reconvert(&k.engine, selected, before).unwrap()
+    };
+    // カーソルの前にその文字がなければ、何もしない
+    assert_eq!(again(&mut keyboard, "", "別の文"), None);
+    assert_eq!(keyboard.input.state(), State::Empty);
+    let target = again(&mut keyboard, "", "前の文。漢字を書く").unwrap();
+    assert_eq!((target.text.as_str(), target.before), ("漢字を書く", true));
+    // 元の表記のまま候補が出る
+    assert_eq!(keyboard.shown(), "[漢字を]|書く");
+    let view = keyboard.input.view();
+    assert_eq!(view.selected, Some(0));
+    assert_eq!(view.candidates[0].surface, "漢字を");
+    // 選び直すと置き換わり、選んだ語だけを学習する
+    assert_eq!(keyboard.press("Space Enter"), "感じを書く");
+    assert_eq!(
+        keyboard.learned(),
+        [("かんじ".into(), "感じ".into(), false)]
+    );
+}
+
+#[test]
+fn escape_during_reconversion_brings_the_text_back() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.press("'kanjiwokaku Space Enter Zenkaku");
+    let engine = &keyboard.engine;
+    // 確定した文の一部の文節と、助詞を除いた語も選べる
+    for selected in ["漢字を", "書く", "漢字"] {
+        let target = keyboard.input.reconvert(engine, selected, "").unwrap();
+        assert_eq!(target.unwrap().text, selected);
+        let press = Press::parse("Escape").unwrap();
+        let mut engine = Engine::new(Converter {
+            model: Box::new(Table),
+            dict: None,
+            beam: 1,
+        });
+        let response = keyboard.input.press(&mut engine, press).unwrap();
+        assert_eq!(response.commit, selected);
+        assert_eq!(keyboard.input.state(), State::Empty);
+    }
+    // 選び直さずに確定しても、学習しない
+    let engine = &keyboard.engine;
+    keyboard.input.reconvert(engine, "漢字", "").unwrap();
+    assert_eq!(keyboard.press("Enter"), "漢字");
+    assert!(keyboard.learned().is_empty());
+}
+
+#[test]
+fn unknown_text_is_read_with_the_dictionary() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    let mut start = |text: &str| {
+        let target = keyboard.input.reconvert(&keyboard.engine, text, "");
+        let shown = target.unwrap().map(|_| keyboard.shown());
+        keyboard.input.discard();
+        shown
+    };
+    assert_eq!(start("会議室").as_deref(), Some("[会議室]"));
+    assert_eq!(start("感じを書く").as_deref(), Some("[感じを]|書く"));
+    // 辞書にない漢字、英数字、複数の行は扱わない
+    assert_eq!(start("鬱"), None);
+    assert_eq!(start("abc"), None);
+    assert_eq!(start("会議\n会議"), None);
+}
+
+#[test]
+fn private_and_forgotten_text_is_not_remembered() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.input.set_private(true);
+    keyboard.press("'kanjiwokaku Space Enter");
+    let engine = &keyboard.engine;
+    assert!(
+        keyboard
+            .input
+            .reconvert(engine, "", "漢字を書く")
+            .unwrap()
+            .is_none()
+    );
+    keyboard.input.set_private(false);
+    keyboard.press("'kanjiwokaku Space Enter");
+    keyboard.input.forget();
+    let engine = &keyboard.engine;
+    assert!(
+        keyboard
+            .input
+            .reconvert(engine, "", "漢字を書く")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn part_of_a_reconversion_can_be_committed() {
+    let mut keyboard = Keyboard::new(Style::Atok);
+    keyboard.press("'kanjiwokaku Space Enter");
+    let engine = &keyboard.engine;
+    keyboard.input.reconvert(engine, "", "漢字を書く").unwrap();
+    assert_eq!(keyboard.press("Down"), "漢字を");
+    assert_eq!(keyboard.shown(), "[書く]");
+    // 残りは読みに戻せる
+    keyboard.press("Escape");
+    assert_eq!(keyboard.shown(), "かく");
+    assert_eq!(keyboard.press("Space Enter"), "書く");
+}

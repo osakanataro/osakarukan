@@ -12,3 +12,4 @@
 - テストで使うモデルを、環境変数`KARUKAN_TEST_MODEL`で指定するローカルのファイルに変更
 - ベンチマークと`examples`は取り込んでいない
 - `tokenizers`の既定の機能を外し、`onig`だけを使う（Windowsでllama.cppとランタイムが衝突するため）
+- 表記から読みを調べるために、辞書の全件を読む`Dictionary::entries`を追加

@@ -204,6 +204,8 @@ names! {
         DisableLearned,
         /// 直前の確定による学習を無効にする。
         DisableLastCommit,
+        /// 選んでいる文字か、直前に確定した文字を、もう一度変換する。
+        Reconvert,
     }
 }
 
@@ -360,7 +362,10 @@ mod tests {
                 Some(CommitFirstClause)
             ]
         );
-        assert_eq!(each(State::Empty, "Henkan"), [None, Some(TurnOff), None]);
+        assert_eq!(
+            each(State::Empty, "Henkan"),
+            [Some(Reconvert), Some(TurnOff), Some(Reconvert)]
+        );
     }
 
     #[test]

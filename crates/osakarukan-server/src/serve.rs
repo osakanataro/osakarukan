@@ -10,7 +10,7 @@ use osakarukan_core::input::{Input, PAGE};
 use osakarukan_core::keymap::{Press, State};
 use osakarukan_core::{Converter, Source};
 use osakarukan_ipc::pipe::{Listener, is_trusted};
-use osakarukan_ipc::{Answer, Item, Manage, Part, Reply, Request, Screen, read, write};
+use osakarukan_ipc::{Again, Answer, Item, Manage, Part, Reply, Request, Screen, read, write};
 
 use crate::manage::Store;
 
@@ -164,6 +164,7 @@ fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Reply {
                     Ok(response) => {
                         reply.consumed = response.consumed;
                         reply.commit = response.commit;
+                        reply.again = response.reconvert.then_some(Again::Ask);
                     }
                     // 変換できなくても、打った文字は未確定のまま残す
                     Err(_) => reply.consumed = true,
@@ -171,6 +172,15 @@ fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Reply {
             }
         }
         Request::Discard => input.discard(),
+        Request::Reconvert { selected, before } => {
+            if let Ok(Some(target)) = input.reconvert(engine, selected, before) {
+                reply.consumed = true;
+                reply.again = Some(Again::Replace {
+                    text: target.text,
+                    before: target.before,
+                });
+            }
+        }
         // `receive`が分けるので、ここには来ない
         Request::Manage(_) => {}
     }

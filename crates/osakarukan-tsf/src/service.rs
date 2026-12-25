@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::rc::Rc;
 
-use osakarukan_ipc::{Reply, Request};
+use osakarukan_ipc::{Again, Reply, Request};
 use windows::Win32::Foundation::{E_UNEXPECTED, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::TextServices::{
@@ -126,6 +126,13 @@ impl State {
         Ok(reply.consumed.into())
     }
 
+    /// アプリの文字を調べて、再変換を頼む。
+    fn reconvert(&self, context: &ITfContext) -> Option<Reply> {
+        let (selected, before) = edit::surroundings(context, self.active().ok()?.client)?;
+        let reply = self.ask(&Request::Reconvert { selected, before })?;
+        reply.consumed.then_some(reply)
+    }
+
     /// 変換プロセスを使えなくなった。見えている文字はアプリに残し、普通の入力に戻す。
     fn lost(&self) {
         self.end_composition();
@@ -169,6 +176,15 @@ impl TextService_Impl {
         else {
             self.lost();
             return Ok(false.into());
+        };
+        let reply = if reply.again == Some(Again::Ask) {
+            // 選んだ文字がないなど、再変換できなければ、キーをアプリに渡す
+            let Some(reply) = self.reconvert(context) else {
+                return Ok(false.into());
+            };
+            reply
+        } else {
+            reply
         };
         let active = self.active()?;
         // 状態を伝えられなくても、入力は続ける

@@ -36,3 +36,4 @@ Typing	CommitPrediction	Shift+Enter
 Converting	CommitFirstClause	Ctrl+Down Ctrl+n
 Converting	PreviousCandidate	Ctrl+Up
 Converting	Cancel	Ctrl+g
+Off Empty	Reconvert	Henkan

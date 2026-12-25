@@ -6,7 +6,7 @@ use crate::learning::{Clause, Learning};
 use crate::predict::{self, Prediction, Words};
 use crate::sentence::{self, Segment, Sentences};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Converter};
+use crate::{Candidate, Converter, reading};
 
 pub struct Engine {
     pub converter: Converter,
@@ -94,6 +94,41 @@ impl Engine {
         segments.push(resized);
         segments.extend(following);
         Ok(true)
+    }
+
+    pub(crate) fn split(&self, reading: &str, surface: &str) -> Vec<Segment> {
+        sentence::split(reading, surface, self.converter.system_dictionary())
+    }
+
+    /// 確定済みの文を、表記を変えずに文節に分ける。読みが分からなければ`None`。
+    ///
+    /// 登録語、学習した語、辞書の順に読みを探す。辞書から求めた読みは、変換すると
+    /// 元の表記に戻るものを優先する。
+    pub fn recall(&self, text: &str, context: &str) -> Result<Option<Vec<Segment>>> {
+        const READINGS: usize = 4;
+        if !reading::is_convertible(text) {
+            return Ok(None);
+        }
+        let dictionary = self.converter.system_dictionary();
+        let mut known = self.user.as_ref().and_then(|user| user.reading_of(text));
+        if known.is_none()
+            && let Some(learning) = &self.learning
+        {
+            known = learning.reading_of(text)?;
+        }
+        if known.is_none() {
+            let readings = reading::guess(text, dictionary, READINGS);
+            if readings.len() > 1 {
+                for reading in &readings {
+                    if self.converter.best(reading, context, None)?.as_deref() == Some(text) {
+                        known = Some(reading.clone());
+                        break;
+                    }
+                }
+            }
+            known = known.or_else(|| readings.into_iter().next());
+        }
+        Ok(known.map(|reading| sentence::split(&reading, text, dictionary)))
     }
 
     /// 確定した文節のうち、利用者が選んだものを学習する。学習したら`true`。

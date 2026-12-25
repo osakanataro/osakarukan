@@ -21,6 +21,7 @@ pub mod learning;
 mod llm;
 pub mod predict;
 pub mod protect;
+mod reading;
 pub mod sentence;
 pub mod settings;
 pub mod user_dictionary;

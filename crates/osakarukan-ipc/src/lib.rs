@@ -21,6 +21,13 @@ pub enum Request {
     Press(String),
     /// 未確定の文字を捨てる。
     Discard,
+    /// アプリの文字をもう一度変換する。`Again::Ask`への答え。
+    Reconvert {
+        /// 選んでいる文字。なければ空。
+        selected: String,
+        /// カーソルか選んだ範囲の、前にある文。
+        before: String,
+    },
     /// 設定画面からの依頼。返事は`Reply`ではなく`Answer`。
     Manage(Manage),
 }
@@ -111,6 +118,21 @@ pub struct Reply {
     /// アプリに送る、確定した文字。
     pub commit: String,
     pub screen: Screen,
+    /// 再変換のやり取り。
+    #[serde(default)]
+    pub again: Option<Again>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Again {
+    /// アプリの文字を調べて`Request::Reconvert`で送る。
+    Ask,
+    /// アプリのこの文字を、未確定の文字に置き換える。
+    Replace {
+        text: String,
+        /// `true`ならカーソルの直前、`false`なら選んでいる範囲。
+        before: bool,
+    },
 }
 
 /// 画面に出すもの。

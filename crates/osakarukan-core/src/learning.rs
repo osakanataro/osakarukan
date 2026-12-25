@@ -174,6 +174,19 @@ impl Learning {
         Ok(found.into_iter().map(|(surface, _)| surface).collect())
     }
 
+    /// 表記が一致する記録の読み。最近使ったもの。オフの間と、無効の記録では`None`。
+    pub fn reading_of(&self, surface: &str) -> Result<Option<String>> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let mut statement = self.db.prepare_cached(
+            "SELECT reading FROM learning WHERE surface = ?1 AND disabled = 0
+             ORDER BY last_used DESC, count DESC LIMIT 1",
+        )?;
+        let mut rows = statement.query([surface])?;
+        Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
+    }
+
     /// 読みが`prefixes`のどれかで始まる記録を、よく使う順、最近使った順に返す。
     pub fn predict(&self, prefixes: &[String], limit: usize) -> Result<Vec<Clause>> {
         self.predict_at(prefixes, limit, now())

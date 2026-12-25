@@ -34,3 +34,4 @@ Typing	NextCandidate	Down
 Typing	PreviousCandidate	Up Shift+Tab
 Empty Typing Predicting Converting	TogglePrivate	Ctrl+Shift+F10
 Converting	CommitToClause	Ctrl+Down Ctrl+n
+Off Empty	Reconvert	Henkan
