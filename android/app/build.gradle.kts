@@ -9,8 +9,8 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        // 仮の名前。公開した後は変えられないので、公開前に決める
-        applicationId = "osakarukan.ime"
+        // 配布した後に変えると、別のアプリとして扱われる。プログラムのパッケージ名（namespace）とは別
+        applicationId = "net.osakana.osakarukan"
         minSdk = 29
         targetSdk = 37
         versionCode = 1
