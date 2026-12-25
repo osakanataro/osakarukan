@@ -7,7 +7,6 @@ import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
-import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.TextView
@@ -161,7 +160,6 @@ internal class SoftKeyboard(
         pointer = id
         hasRepeated = false
         view.isPressed = true
-        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         if (view.key.repeats) main.postDelayed(repeat, REPEAT_AFTER)
     }
 
