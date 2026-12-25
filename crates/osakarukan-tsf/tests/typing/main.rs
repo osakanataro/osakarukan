@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use osakarukan_ipc::pipe::{Client, TEST_NAME};
+use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME};
 use osakarukan_ipc::{Manage, Preferences, Report};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -611,7 +611,8 @@ fn inside_a_sandbox() {
         assert!(client.manage(request, Duration::from_secs(3)).is_err());
     }
     // 変換プロセスになりすませない
-    assert!(osakarukan_ipc::pipe::Listener::new().is_err());
+    assert!(Listener::new(For::Normal).is_err());
+    assert!(Listener::new(For::Sandboxed).is_err());
     writeln!(log, "設定は扱えない").unwrap();
 
     let app = App::new(&folder.join("osakarukan.dll"));

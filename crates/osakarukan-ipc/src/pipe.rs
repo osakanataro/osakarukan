@@ -1,4 +1,9 @@
 //! 名前付きパイプ。同じ利用者の、同じサインインの中だけでつながる。
+//!
+//! 待ち受けは2つある。普通のアプリ用には「中」の整合性レベルの印を付ける。
+//! 権限を絞ったプロセスは、この印の付いたものを作れず、印の付いた待ち受けに加わることもできない。
+//! 権限を絞ったアプリ用には印を付けられないので、つなぐ側が、
+//! 普通のアプリ用と同じプロセスが待ち受けていることを確かめる。
 
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -15,15 +20,17 @@ use windows::Win32::Security::Authorization::{
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_INFORMATION_CLASS,
+    ACL, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    RevertToSelf, SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
     TokenIsAppContainer, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-    ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX, READ_CONTROL, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    SYNCHRONIZE, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
@@ -32,7 +39,9 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::System::SystemServices::SECURITY_MANDATORY_MEDIUM_RID;
+use windows::Win32::System::SystemServices::{
+    SECURITY_MANDATORY_MEDIUM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+};
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken,
     OpenThreadToken, WaitForSingleObject,
@@ -42,6 +51,8 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 use crate::{Answer, Manage, Reply, Request, encode, read};
 
 const BUFFER: u32 = 64 * 1024;
+/// 普通のアプリの整合性レベル。
+const MEDIUM: u32 = SECURITY_MANDATORY_MEDIUM_RID as u32;
 
 /// テストのときだけ指定する環境変数。パイプの名前の後ろに付ける。
 pub const TEST_NAME: &str = "OSAKARUKAN_TEST_PIPE";
@@ -121,6 +132,11 @@ fn access() -> u32 {
     (FILE_GENERIC_READ | FILE_GENERIC_WRITE).0 & !FILE_CREATE_PIPE_INSTANCE.0
 }
 
+/// 待ち受けている相手を確かめるだけの権利。
+fn look() -> u32 {
+    (READ_CONTROL | SYNCHRONIZE | FILE_READ_ATTRIBUTES).0
+}
+
 /// 相手が普通の権限で動いているか。学習の一覧や設定は、そうでない相手には扱わせない。
 ///
 /// 相手から1回以上受け取った後に呼ぶ。分からなければ`false`。
@@ -138,12 +154,21 @@ pub fn is_trusted(pipe: &File) -> bool {
         return false;
     }
     let token = owned(token);
-    let is_sandboxed = {
-        let mut value = [0; 4];
-        read_token(&token, TokenIsAppContainer, &mut value).map(|()| value != [0; 4])
-    };
-    matches!(is_sandboxed, Ok(false))
-        && integrity(&token).is_ok_and(|level| level >= SECURITY_MANDATORY_MEDIUM_RID as u32)
+    matches!(is_sandboxed(&token), Ok(false))
+}
+
+/// AppContainerの中で動いているか、整合性レベルが「中」より低いか。
+fn is_sandboxed(token: &OwnedHandle) -> Result<bool> {
+    let mut value = [0; 4];
+    read_token(token, TokenIsAppContainer, &mut value)?;
+    Ok(value != [0; 4] || integrity(token)? < MEDIUM)
+}
+
+/// このプロセスの権限が絞られているか。
+fn am_sandboxed() -> Result<bool> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
+    is_sandboxed(&owned(token))
 }
 
 /// 整合性レベル。ブラウザーの描画プロセスなど、権限を絞ったプロセスは低い。
@@ -152,34 +177,61 @@ fn integrity(token: &OwnedHandle) -> Result<u32> {
     let bytes = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast(), 128) };
     read_token(token, TokenIntegrityLevel, bytes)?;
     unsafe {
-        let sid = (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
-        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
-        Ok(*GetSidSubAuthority(sid, last))
+        Ok(level(
+            (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid,
+        ))
     }
 }
 
-fn pipe_name(user: &str) -> Result<HSTRING> {
+/// 整合性レベルを表すSIDの、最後の数。
+unsafe fn level(sid: PSID) -> u32 {
+    unsafe {
+        let last = u32::from(*GetSidSubAuthorityCount(sid)) - 1;
+        *GetSidSubAuthority(sid, last)
+    }
+}
+
+/// どのアプリのための待ち受けか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum For {
+    /// 普通の権限のアプリ。
+    Normal,
+    /// ストアアプリのように、権限を絞ったアプリ。
+    Sandboxed,
+}
+
+fn pipe_name(user: &str, target: For) -> Result<HSTRING> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
     // テストが、利用者の使っている変換プロセスにつながらないようにする
     let test = std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"));
-    Ok(format!(r"\\.\pipe\osakarukan-{session}-{user}{test}").into())
+    let kind = match target {
+        For::Normal => "",
+        For::Sandboxed => "-sandboxed",
+    };
+    Ok(format!(r"\\.\pipe\osakarukan-{session}-{user}{kind}{test}").into())
 }
 
 /// 変換プロセスの側。
 pub struct Listener {
     name: HSTRING,
     user: String,
+    target: For,
     next: OwnedHandle,
 }
 
 impl Listener {
     /// 待ち受けを始める。変換プロセスがすでに動いていればエラー。
-    pub fn new() -> Result<Self> {
+    pub fn new(target: For) -> Result<Self> {
         let user = current_user()?;
-        let name = pipe_name(&user)?;
-        let next = create(&name, &user, true)?;
-        Ok(Self { name, user, next })
+        let name = pipe_name(&user, target)?;
+        let next = create(&name, &user, target, true)?;
+        Ok(Self {
+            name,
+            user,
+            target,
+            next,
+        })
     }
 
     /// DLLからの接続を1つ待つ。
@@ -188,22 +240,23 @@ impl Listener {
             && error.code() != ERROR_PIPE_CONNECTED.to_hresult()
         {
             // つないですぐ切れた相手。次を待てるように作り直す
-            self.next = create(&self.name, &self.user, false)?;
+            self.next = create(&self.name, &self.user, self.target, false)?;
             return Err(error.into());
         }
-        let next = create(&self.name, &self.user, false)?;
+        let next = create(&self.name, &self.user, self.target, false)?;
         Ok(File::from(std::mem::replace(&mut self.next, next)))
     }
 }
 
-fn create(name: &HSTRING, user: &str, first: bool) -> Result<OwnedHandle> {
+fn create(name: &HSTRING, user: &str, target: For, first: bool) -> Result<OwnedHandle> {
     // 所有者と、接続できる人を、この利用者だけにする。
-    // 権限を絞ったアプリ（AC、低い整合性レベル）には読み書きだけを許し、
-    // 同じ名前で待ち受けて変換プロセスになりすますことは許さない
-    let rule = format!(
-        "O:{user}D:P(A;;GA;;;{user})(A;;{:#x};;;AC)S:(ML;;NW;;;LW)",
-        access()
-    );
+    // ストアアプリ（AC）には、同じ名前で待ち受ける権利を与えない
+    let (allowed, label) = match target {
+        // 権限を絞ったプロセスは、待ち受けている相手を確かめることだけができる
+        For::Normal => (look(), "ME"),
+        For::Sandboxed => (access(), "LW"),
+    };
+    let rule = format!("O:{user}D:P(A;;GA;;;{user})(A;;{allowed:#x};;;AC)S:(ML;;NW;;;{label})");
     let rule = HSTRING::from(rule);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe {
@@ -250,37 +303,34 @@ pub struct Client {
 }
 
 impl Client {
-    /// 動いている変換プロセスにつなぐ。
+    /// 動いている変換プロセスにつなぐ。相手が本物と確かめられなければエラー。
     pub fn connect() -> Result<Self> {
+        Self::connect_as(if am_sandboxed()? {
+            For::Sandboxed
+        } else {
+            For::Normal
+        })
+    }
+
+    fn connect_as(target: For) -> Result<Self> {
         let user = current_user()?;
-        let name = pipe_name(&user)?;
-        let give_up = Instant::now() + Duration::from_millis(50);
-        let pipe = loop {
-            let opened = unsafe {
-                CreateFileW(
-                    &name,
-                    access(),
-                    FILE_SHARE_NONE,
-                    None,
-                    OPEN_EXISTING,
-                    // 相手がこのアプリの権限を借りられないようにする
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    None,
-                )
-            };
-            match opened {
-                Ok(handle) => break owned(handle),
-                Err(error)
-                    if error.code() == ERROR_PIPE_BUSY.to_hresult() && Instant::now() < give_up =>
-                {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(error) => return Err(error.into()),
-            }
+        let refused = || Err(ErrorKind::PermissionDenied.into());
+        let rights = match target {
+            For::Normal => access(),
+            For::Sandboxed => look(),
         };
-        // ほかの利用者が同じ名前で待ち受けていたら、入力した文字を送らない
-        if owner(&pipe)? != user {
-            return Err(ErrorKind::PermissionDenied.into());
+        let mut pipe = open(&pipe_name(&user, For::Normal)?, rights)?;
+        // ほかの利用者や、権限を絞ったプロセスが同じ名前で待ち受けていたら、
+        // 入力した文字を送らない
+        if owner(&pipe)? != user || !label(&pipe)?.is_some_and(|level| level >= MEDIUM) {
+            return refused();
+        }
+        if target == For::Sandboxed {
+            let server = server_process(&pipe)?;
+            pipe = open(&pipe_name(&user, target)?, access())?;
+            if owner(&pipe)? != user || server_process(&pipe)? != server {
+                return refused();
+            }
         }
         let event = owned(unsafe { CreateEventW(None, true, false, PCWSTR::null())? });
         Ok(Self { pipe, event })
@@ -288,9 +338,7 @@ impl Client {
 
     /// 変換プロセスの番号。止めるときに使う。
     pub fn server_process(&self) -> Result<u32> {
-        let mut id = 0;
-        unsafe { GetNamedPipeServerProcessId(raw(&self.pipe), &mut id)? };
-        Ok(id)
+        server_process(&self.pipe)
     }
 
     /// 依頼を送り、返事を待つ。エラーになった後は、つなぎ直す必要がある。
@@ -310,6 +358,73 @@ impl Client {
         };
         stream.write_all(&encode(request)?)?;
         read(&mut stream)
+    }
+}
+
+fn open(name: &HSTRING, rights: u32) -> Result<OwnedHandle> {
+    let give_up = Instant::now() + Duration::from_millis(50);
+    loop {
+        let opened = unsafe {
+            CreateFileW(
+                name,
+                rights,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                // 相手がこのアプリの権限を借りられないようにする
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                None,
+            )
+        };
+        match opened {
+            Ok(handle) => return Ok(owned(handle)),
+            Err(error)
+                if error.code() == ERROR_PIPE_BUSY.to_hresult() && Instant::now() < give_up =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn server_process(pipe: &OwnedHandle) -> Result<u32> {
+    let mut id = 0;
+    unsafe { GetNamedPipeServerProcessId(raw(pipe), &mut id)? };
+    Ok(id)
+}
+
+/// 付いている整合性レベルの印。なければ`None`。
+fn label(pipe: &OwnedHandle) -> Result<Option<u32>> {
+    let mut list: *mut ACL = std::ptr::null_mut();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        GetSecurityInfo(
+            raw(pipe),
+            SE_KERNEL_OBJECT,
+            LABEL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            Some(&mut list),
+            Some(&mut descriptor),
+        )
+        .ok()?;
+        let mut found = None;
+        if !list.is_null() {
+            for index in 0..u32::from((*list).AceCount) {
+                let mut entry = std::ptr::null_mut();
+                if GetAce(list, index, &mut entry).is_err() {
+                    continue;
+                }
+                let entry = entry.cast::<SYSTEM_MANDATORY_LABEL_ACE>();
+                if u32::from((*entry).Header.AceType) == SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+                    found = Some(level(PSID((&raw mut (*entry).SidStart).cast())));
+                }
+            }
+        }
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        Ok(found)
     }
 }
 
@@ -391,20 +506,30 @@ impl Write for Timed<'_> {
 }
 
 #[cfg(test)]
+mod low;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::write;
 
-    /// パイプの名前は1つなので、待ち受けを使う確認は1つのテストにまとめる。
-    #[test]
-    fn talks_times_out_and_refuses_a_second_server() {
+    /// パイプの名前は1つなので、待ち受けを使うテストは1つずつ動かす。
+    pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let guard = ONE.lock().unwrap_or_else(|error| error.into_inner());
         // 利用者が使っている変換プロセスと、つながらないようにする
         unsafe { std::env::set_var(TEST_NAME, format!("ipc-{}", std::process::id())) };
+        guard
+    }
+
+    #[test]
+    fn talks_times_out_and_refuses_a_second_server() {
+        let _only = alone();
         // テストは普通の権限で動かす
         assert!(may_start_server());
         assert!(Client::connect().is_err());
-        let mut listener = Listener::new().unwrap();
-        assert!(Listener::new().is_err());
+        let mut listener = Listener::new(For::Normal).unwrap();
+        assert!(Listener::new(For::Normal).is_err());
 
         let server = std::thread::spawn(move || {
             let mut pipe = listener.accept().unwrap();

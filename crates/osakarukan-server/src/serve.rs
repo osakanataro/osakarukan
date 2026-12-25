@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Store, answer};
-use osakarukan_ipc::pipe::{Listener, is_trusted};
+use osakarukan_ipc::pipe::{For, Listener, is_trusted};
 use osakarukan_ipc::{Answer, Manage, Reply, Request, read, write};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
@@ -68,13 +69,27 @@ enum Event {
 pub fn run() -> Result<()> {
     let options = Options::parse()?;
     // すでに動いていれば、モデルを読む前に終わる
-    let mut listener = Listener::new().context("変換プロセスはすでに動いています")?;
+    let listener = Listener::new(For::Normal).context("変換プロセスはすでに動いています")?;
     let (events, received) = channel();
+    serve(listener, &events);
+    // 同じ名前をほかのプロセスが使っていても、普通のアプリでは入力できるようにする
+    if let Ok(listener) = Listener::new(For::Sandboxed) {
+        serve(listener, &events);
+    }
+    let mut engine = options.engine()?;
+    let mut store = Store::open(options.data, &mut engine);
+    convert(&mut engine, &mut store, &received)
+}
+
+/// つながった相手ごとに、受け取るスレッドを始める。
+fn serve(mut listener: Listener, events: &Sender<Event>) {
+    // 2つの待ち受けで、同じ番号を使わない
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let events = events.clone();
     std::thread::spawn(move || {
-        let mut id = 0_u64;
         loop {
-            id += 1;
             if let Ok(pipe) = listener.accept() {
+                let id = LAST.fetch_add(1, Ordering::Relaxed);
                 let events = events.clone();
                 std::thread::spawn(move || {
                     // 相手が切ったときも、壊れた依頼が来たときも、接続を閉じる
@@ -84,9 +99,6 @@ pub fn run() -> Result<()> {
             }
         }
     });
-    let mut engine = options.engine()?;
-    let mut store = Store::open(options.data, &mut engine);
-    convert(&mut engine, &mut store, &received)
 }
 
 fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
