@@ -55,7 +55,7 @@ abstract class ListActivity<T : Any> : Activity() {
             isSingleLine = true
         }
         top.addView(search)
-        message = TextView(this)
+        message = TextView(this).apply { id = MESSAGE }
         top.addView(message)
 
         rows = object : ArrayAdapter<T>(this, android.R.layout.simple_list_item_2, android.R.id.text1) {
@@ -114,6 +114,8 @@ abstract class ListActivity<T : Any> : Activity() {
         }
     }
 
+    protected fun clearSearch() = search.text.clear()
+
     protected fun confirm(question: String, action: String, run: () -> Unit) {
         AlertDialog.Builder(this)
             .setMessage(question)
@@ -125,6 +127,7 @@ abstract class ListActivity<T : Any> : Activity() {
     internal companion object {
         const val SEARCH = 1
         const val LIST = 2
+        const val MESSAGE = 3
     }
 }
 
@@ -185,6 +188,8 @@ class WordsActivity : ListActivity<Word>() {
             if (isNew) {
                 fields.forEach { it.text.clear() }
                 fields.first().requestFocus()
+                // 絞り込んだままだと、登録した語が一覧に出ないことがある
+                clearSearch()
                 "登録しました"
             } else {
                 "同じ読みと表記の語が、すでに登録されています"

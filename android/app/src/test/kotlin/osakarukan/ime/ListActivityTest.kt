@@ -43,6 +43,8 @@ class ListActivityTest {
         settle()
     }
 
+    private fun ListActivity<*>.status() = findViewById<android.widget.TextView>(ListActivity.MESSAGE).text.toString()
+
     private fun ListActivity<*>.fill(id: Int, text: String) {
         findViewById<EditText>(id).setText(text)
     }
@@ -104,5 +106,10 @@ class ListActivityTest {
         assertEquals(listOf<Any>(Word("てすと", "試験用", "")), screen.rows())
         screen.tap(0, AlertDialog.BUTTON_POSITIVE)
         assertEquals(listOf(Word("おさかるかん", "osakarukan", "")), words())
+        // 絞り込んでいても、登録した語が見える
+        add("さかな", "魚")
+        assertEquals("", screen.findViewById<EditText>(ListActivity.SEARCH).text.toString())
+        assertEquals(words(), screen.rows())
+        assertEquals("登録しました", screen.status())
     }
 }
