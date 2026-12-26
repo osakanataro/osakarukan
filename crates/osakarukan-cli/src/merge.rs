@@ -2,6 +2,7 @@
 //!
 //! 案は、確かめて直してから使う。取り入れない行も、`#`を付けて理由と一緒に残す。
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
@@ -13,6 +14,9 @@ use osakarukan_core::tuning::{HEADER, Tuning};
 
 /// 1台だけの語は、この回数に達したら取り入れる。
 const MIN_COUNT: u32 = 3;
+
+/// 同じキーの取り違えは、直前のキーごとには少なくても、合わせてこの回数に達したら取り入れる。
+const MIN_PAIR: u32 = 5;
 
 pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
     let mut records = Records::default();
@@ -42,10 +46,18 @@ pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
         write_line(&mut text, &line, &note, refused)?;
     }
     let slips = records.slips();
+    let mut pairs: HashMap<(&str, &str), u32> = HashMap::new();
+    for MergedSlip { slip, count, .. } in &slips {
+        *pairs.entry((&slip.typed, &slip.meant)).or_default() += count;
+    }
     for slip in &slips {
-        let refused = refuse_slip(slip);
+        let pair = pairs[&(slip.slip.typed.as_str(), slip.slip.meant.as_str())];
+        let refused = refuse_slip(slip, pair);
         used[1] += usize::from(refused.is_none());
-        let note = format!("{}台、{}回", slip.devices, slip.count);
+        let note = format!(
+            "{}台、{}回（直前のキーを問わず{pair}回）",
+            slip.devices, slip.count
+        );
         let keys = &slip.slip;
         let line = format!("slip\t{}\t{}\t{}", keys.previous, keys.typed, keys.meant);
         write_line(&mut text, &line, &note, refused)?;
@@ -99,12 +111,12 @@ fn refuse_word(word: &MergedWord, rank: Option<usize>) -> Option<&'static str> {
     }
 }
 
-fn refuse_slip(slip: &MergedSlip) -> Option<&'static str> {
+fn refuse_slip(slip: &MergedSlip, pair: u32) -> Option<&'static str> {
     let is_letter = |key: &str| key.len() == 1 && key != "-";
     let is_replaced = matches!(slip.slip.kind(), Kind::Beside | Kind::Far);
     if !is_replaced || !is_letter(&slip.slip.typed) || !is_letter(&slip.slip.meant) {
         Some("1つのキーの取り違えではないので、まだ使えない")
-    } else if !slip.is_likely {
+    } else if !slip.is_likely && pair < MIN_PAIR {
         Some("回数が少ないか、直し方が決まっていない")
     } else {
         None
