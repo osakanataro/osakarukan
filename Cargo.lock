@@ -846,6 +846,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "osakarukan-keyboard"
+version = "0.0.2"
+dependencies = [
+ "osakarukan-ipc",
+ "tempfile",
+ "windows",
+]
+
+[[package]]
 name = "osakarukan-server"
 version = "0.0.2"
 dependencies = [

@@ -1,0 +1,791 @@
+//! 画面キーボードのウィンドウと、隠れている間に出しておくボタン。
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use osakarukan_ipc::pipe::TEST_NAME;
+use osakarukan_ipc::{Glance, Screen};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
+    ScreenToClient,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
+use windows::Win32::UI::Shell::{
+    ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
+    SHAppBarMessage,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{HSTRING, Result, w};
+
+use crate::board::{Area, Board, Size, Typed};
+use crate::keys::{Look, MODE, SHIFT, Shift};
+use crate::link::{self, Link};
+use crate::paint::{Canvas, Colors, text_width};
+use crate::send;
+
+/// 拡大していないときの寸法。
+const ROW: f32 = 56.0;
+const STRIP: f32 = 40.0;
+const MAX_WIDTH: f32 = 960.0;
+const GAP: f32 = 3.0;
+const MIN_CHOICE: f32 = 48.0;
+const CLOSE: f32 = 52.0;
+const BUTTON: f32 = 52.0;
+/// キーの部分が、画面の高さに占める割合の上限。
+const MAX_SCREEN: f32 = 0.4;
+
+const LOOK: usize = 1;
+const HOLD: usize = 2;
+/// タッチと入力欄の様子を見る間隔（ミリ秒）。
+const LOOK_EVERY: u32 = 250;
+/// 変換プロセスがなくなってから、終わるまでの時間。
+const LONELY: Duration = Duration::from_secs(60);
+
+const GLANCE: u32 = WM_APP + 1;
+/// 2つ目を開いたときに、先に動いている方が受け取る。
+const SHOW: u32 = WM_APP + 2;
+const DOCK: u32 = WM_APP + 3;
+
+/// 候補の帯に触れている指。
+#[derive(Clone, Copy)]
+struct Drag {
+    pointer: u32,
+    from: f32,
+    scroll: f32,
+    has_moved: bool,
+}
+
+struct State {
+    board: Board,
+    /// 長押しの時計を合わせた時刻。
+    timer: Option<Instant>,
+    link: Link,
+    colors: Colors,
+    scale: f32,
+    /// ウィンドウの中の大きさ。
+    size: (i32, i32),
+    screen: Screen,
+    /// 候補の、送っていないときの位置。
+    items: Vec<Area>,
+    scroll: f32,
+    drag: Option<Drag>,
+    closing: Option<u32>,
+    enabled: bool,
+    focused: bool,
+    /// 変換プロセスがなくなった時刻。
+    lonely: Option<Instant>,
+    is_shown: bool,
+    /// 入力欄に触れて出したか。欄から離れたら隠す。
+    is_automatic: bool,
+    /// 欄にいる間に閉じられた。同じ欄では、もう出さない。
+    is_dismissed: bool,
+    /// 欄にいないことが続いた回数。
+    away: u32,
+    is_docked: bool,
+    /// ボタンの縦の位置。画面の作業領域の上からの割合。
+    button_at: f32,
+    button_drag: Option<(u32, i32, bool)>,
+}
+
+struct App {
+    main: HWND,
+    button: HWND,
+    glances: Receiver<Option<Glance>>,
+    state: RefCell<State>,
+}
+
+pub fn run(is_waiting: bool) -> Result<()> {
+    // テストの間、利用者が使っている画面キーボードと混ざらないようにする
+    let test = std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"));
+    let name = format!("osakarukan-keyboard{test}");
+    let class_name = HSTRING::from(&name);
+    unsafe {
+        let _only = CreateMutexW(None, false, &HSTRING::from(format!("Local\\{name}")))?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if !is_waiting && let Ok(other) = FindWindowW(&class_name, None) {
+                PostMessageW(Some(other), SHOW, WPARAM(0), LPARAM(0))?;
+            }
+            return Ok(());
+        }
+        let _ = EnableMouseInPointer(true);
+        let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(procedure),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: windows::core::PCWSTR(class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassExW(&class);
+        let create = |title| {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                &class_name,
+                title,
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance),
+                None,
+            )
+        };
+        let main = create(w!("osakarukan の画面キーボード"))?;
+        let button = create(w!("osakarukan の画面キーボードを出す"))?;
+        let (sender, glances) = channel();
+        let app = Box::into_raw(Box::new(App {
+            main,
+            button,
+            glances,
+            state: RefCell::new(State::new(is_waiting)),
+        }));
+        // これより後は、メッセージの処理の中からも使う。プロセスが終わるまで残す
+        for window in [main, button] {
+            SetWindowLongPtrW(window, GWLP_USERDATA, app as isize);
+        }
+        let target = main.0 as isize;
+        link::watch(sender, move || {
+            let main = HWND(target as *mut c_void);
+            let _ = PostMessageW(Some(main), GLANCE, WPARAM(0), LPARAM(0));
+        });
+        if !is_waiting {
+            (*app).show(false);
+        }
+        SetTimer(Some(main), LOOK, LOOK_EVERY, None);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn procedure(
+    window: HWND,
+    message: u32,
+    wide: WPARAM,
+    long: LPARAM,
+) -> LRESULT {
+    let app = unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const App).as_ref() };
+    if let Some(app) = app
+        && app.handle(window, message, wide, long)
+    {
+        return LRESULT(0);
+    }
+    match message {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_POINTERACTIVATE => LRESULT(PA_NOACTIVATE as isize),
+        _ => unsafe { DefWindowProcW(window, message, wide, long) },
+    }
+}
+
+impl State {
+    fn new(is_waiting: bool) -> Self {
+        Self {
+            board: Board::default(),
+            timer: None,
+            link: Link::default(),
+            colors: Colors::current(),
+            scale: 1.0,
+            size: (0, 0),
+            screen: Screen::default(),
+            items: Vec::new(),
+            scroll: 0.0,
+            drag: None,
+            closing: None,
+            enabled: is_waiting,
+            focused: false,
+            lonely: None,
+            is_shown: false,
+            is_automatic: false,
+            is_dismissed: false,
+            away: 0,
+            is_docked: false,
+            button_at: 0.7,
+            button_drag: None,
+        }
+    }
+
+    fn strip(&self) -> f32 {
+        STRIP * self.scale
+    }
+
+    /// 候補を出す範囲。
+    fn bar(&self) -> Area {
+        let cells = self.board.cells();
+        let left = cells.first().map_or(0.0, |cell| cell.area.left);
+        Area {
+            left,
+            top: 0.0,
+            right: self.close().left,
+            bottom: self.strip(),
+        }
+    }
+
+    /// 閉じるボタンの範囲。
+    fn close(&self) -> Area {
+        let right = self.size.0 as f32;
+        Area {
+            left: right - CLOSE * self.scale,
+            top: 0.0,
+            right,
+            bottom: self.strip(),
+        }
+    }
+
+    /// 候補を並べ直し、選んでいるものが見えるように送る。
+    fn arrange_items(&mut self) {
+        let mut left = self.bar().left;
+        self.items.clear();
+        for index in 0..self.screen.candidates.len() {
+            let width = text_width(&self.item_text(index), 18.0 * self.scale) + 24.0 * self.scale;
+            self.items.push(Area {
+                left,
+                top: 0.0,
+                right: left + width,
+                bottom: self.strip(),
+            });
+            left += width;
+        }
+        self.scroll = 0.0;
+        if let Some(area) = self.screen.selected.and_then(|index| self.items.get(index)) {
+            self.scroll = (area.right - self.bar().right).max(0.0);
+        }
+    }
+
+    fn item_text(&self, index: usize) -> String {
+        let item = &self.screen.candidates[index];
+        // 予測は数字キーでは選べないので、番号を付けない
+        let number = match self.screen.selected {
+            Some(_) => format!("{} ", index + 1),
+            None => String::new(),
+        };
+        format!(
+            "{number}{}{}",
+            item.text,
+            if item.learned { " ★" } else { "" }
+        )
+    }
+
+    fn accept(&mut self, glance: Option<Glance>) {
+        let glance = match glance {
+            Some(glance) => {
+                self.lonely = None;
+                self.enabled = glance.enabled;
+                glance
+            }
+            None => {
+                self.lonely.get_or_insert_with(Instant::now);
+                Glance::default()
+            }
+        };
+        self.focused = glance.focused;
+        self.screen = glance.screen;
+        let look = Look {
+            is_on: self.screen.on,
+            is_composing: !self.screen.parts.is_empty(),
+            ..self.board.look().clone()
+        };
+        self.board.set_look(look);
+        self.arrange_items();
+    }
+
+    /// 触れた候補を選ぶキー。予測は、選んでいる状態にしてから番号で確定する。
+    fn choose(&self, x: f32) -> Vec<Typed> {
+        let x = x + self.scroll;
+        let Some(index) = self.items.iter().position(|area| x < area.right) else {
+            return Vec::new();
+        };
+        let key = |name: &str| Typed {
+            name: name.into(),
+            near: Vec::new(),
+        };
+        let number = key(&(index + 1).to_string());
+        match self.screen.selected {
+            Some(_) => vec![number],
+            None => vec![key("Tab"), number],
+        }
+    }
+
+    fn down(&mut self, at: (f32, f32), pointer: u32, now: Instant) -> Vec<Typed> {
+        if at.1 >= self.strip() {
+            return self.board.down(at, pointer, now).into_iter().collect();
+        }
+        if at.0 >= self.close().left {
+            self.closing = Some(pointer);
+        } else {
+            self.drag = Some(Drag {
+                pointer,
+                from: at.0,
+                scroll: self.scroll,
+                has_moved: false,
+            });
+        }
+        Vec::new()
+    }
+
+    fn moved(&mut self, at: (f32, f32), pointer: u32, now: Instant) {
+        let (scale, end) = (self.scale, self.bar().right);
+        if let Some(drag) = self.drag.as_mut().filter(|drag| drag.pointer == pointer) {
+            drag.has_moved |= (at.0 - drag.from).abs() > 10.0 * scale;
+            if drag.has_moved {
+                let most = self.items.last().map_or(0.0, |area| area.right - end);
+                let scroll = drag.scroll + drag.from - at.0;
+                self.scroll = scroll.clamp(0.0, most.max(0.0));
+            }
+        } else {
+            self.board.moved(at, pointer, now);
+        }
+    }
+
+    /// 打つキーと、閉じるかどうか。
+    fn up(&mut self, at: (f32, f32), pointer: u32, now: Instant) -> (Vec<Typed>, bool) {
+        self.moved(at, pointer, now);
+        if self.closing == Some(pointer) {
+            self.closing = None;
+            let area = self.close();
+            return (Vec::new(), at.0 >= area.left && at.1 < area.bottom);
+        }
+        if let Some(drag) = self.drag.filter(|drag| drag.pointer == pointer) {
+            self.drag = None;
+            let is_tap = !drag.has_moved && at.0 < self.bar().right;
+            return (
+                if is_tap {
+                    self.choose(at.0)
+                } else {
+                    Vec::new()
+                },
+                false,
+            );
+        }
+        let typed = self.board.up(at, pointer, now);
+        (typed.into_iter().collect(), false)
+    }
+
+    fn cancel(&mut self) {
+        self.board.release();
+        self.drag = None;
+        self.closing = None;
+    }
+
+    fn draw(&self, canvas: &Canvas) {
+        let (colors, scale) = (self.colors, self.scale);
+        let whole = Area {
+            left: 0.0,
+            top: 0.0,
+            right: self.size.0 as f32,
+            bottom: self.size.1 as f32,
+        };
+        canvas.plate(whole, colors.back, 0.0, None);
+        let strip = Area {
+            bottom: self.strip(),
+            ..whole
+        };
+        canvas.plate(strip, colors.strip, 0.0, None);
+        canvas.clip(Some(self.bar()));
+        for (index, area) in self.items.iter().enumerate() {
+            let area = Area {
+                left: area.left - self.scroll,
+                right: area.right - self.scroll,
+                ..*area
+            };
+            if self.screen.selected == Some(index) {
+                canvas.plate(area, colors.selected, 0.0, None);
+            }
+            canvas.text(&self.item_text(index), area, colors.text, 18.0 * scale);
+        }
+        canvas.clip(None);
+        canvas.text("✕", self.close(), colors.note, 16.0 * scale);
+
+        let is_shifted = self.board.look().shift != Shift::Off;
+        for (index, cell) in self.board.cells().iter().enumerate() {
+            let is_plain = cell.key.character().is_some();
+            let is_lit = cell.key.name == SHIFT && is_shifted;
+            let color = if is_lit || self.board.pressed() == Some(index) {
+                colors.selected
+            } else if is_plain || cell.key.name == "Space" {
+                colors.key
+            } else {
+                colors.special
+            };
+            canvas.plate(cell.area, color, 6.0 * scale, None);
+            let is_sign = [SHIFT, "Backspace"].contains(&cell.key.name.as_str());
+            let size = if is_plain || is_sign { 22.0 } else { 16.0 };
+            canvas.text(&cell.key.label, cell.area, colors.text, size * scale);
+        }
+        for (key, area, is_chosen) in self.board.choices() {
+            let color = if is_chosen {
+                colors.selected
+            } else {
+                colors.strip
+            };
+            canvas.plate(area, color, 0.0, Some(colors.line));
+            canvas.text(&key.label, area, colors.text, 22.0 * scale);
+        }
+    }
+}
+
+/// 指やペンの、画面での位置。
+fn point(long: LPARAM) -> POINT {
+    POINT {
+        x: i32::from(long.0 as i16),
+        y: i32::from((long.0 >> 16) as i16),
+    }
+}
+
+/// 最後の操作が、タッチかペンだったか。このとき、Windowsはマウスの矢印を消している。
+fn is_touching() -> bool {
+    let mut info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetCursorInfo(&mut info) }.is_ok() && info.flags == CURSOR_SUPPRESSED
+}
+
+/// 前面のアプリに、文字を入れる縦線が出ているか。
+fn has_caret() -> bool {
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndCaret.is_invalid()
+}
+
+impl App {
+    /// 処理したら`true`。
+    fn handle(&self, window: HWND, message: u32, wide: WPARAM, long: LPARAM) -> bool {
+        match message {
+            WM_PAINT if window == self.main => {
+                let state = self.state.borrow();
+                let (width, height) = state.size;
+                Canvas::paint(window, width, height, |canvas| state.draw(canvas));
+            }
+            WM_PAINT => self.paint_button(),
+            WM_ERASEBKGND => {}
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                let pointer = wide.0 as u16 as u32;
+                if window == self.main {
+                    self.touch(message, pointer, point(long));
+                } else {
+                    self.touch_button(message, pointer, point(long));
+                }
+            }
+            WM_POINTERCAPTURECHANGED => {
+                let mut state = self.state.borrow_mut();
+                state.cancel();
+                state.button_drag = None;
+                drop(state);
+                self.redraw();
+            }
+            WM_TIMER if wide.0 == LOOK => self.look(),
+            WM_TIMER if wide.0 == HOLD => {
+                let typed = self.state.borrow_mut().board.tick(Instant::now());
+                self.after(typed.into_iter().collect());
+            }
+            GLANCE => {
+                let mut state = self.state.borrow_mut();
+                for glance in self.glances.try_iter() {
+                    state.accept(glance);
+                }
+                drop(state);
+                self.redraw();
+            }
+            SHOW => self.show(false),
+            DOCK if wide.0 == ABN_POSCHANGED as usize => self.place(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED if window == self.main => self.place(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn redraw(&self) {
+        let _ = unsafe { InvalidateRect(Some(self.main), None, false) };
+    }
+
+    fn touch(&self, message: u32, pointer: u32, mut at: POINT) {
+        let _ = unsafe { ScreenToClient(self.main, &mut at) };
+        let (at, now) = ((at.x as f32, at.y as f32), Instant::now());
+        let mut state = self.state.borrow_mut();
+        // 時計の知らせは、指の知らせが続く間は届かない
+        let mut typed: Vec<_> = state.board.tick(now).into_iter().collect();
+        let (more, closes) = match message {
+            WM_POINTERDOWN => (state.down(at, pointer, now), false),
+            WM_POINTERUP => state.up(at, pointer, now),
+            _ => {
+                // 触れていないマウスの動きでは、描き直さない
+                if state.board.pressed().is_none() && state.drag.is_none() {
+                    return;
+                }
+                state.moved(at, pointer, now);
+                (Vec::new(), false)
+            }
+        };
+        drop(state);
+        typed.extend(more);
+        self.after(typed);
+        if closes {
+            self.hide(true);
+        }
+    }
+
+    /// キーを送り、長押しの時計を合わせ、描き直す。
+    fn after(&self, typed: Vec<Typed>) {
+        let mut state = self.state.borrow_mut();
+        let is_on = state.board.look().is_on;
+        for key in typed {
+            if key.name == MODE {
+                send::press(if is_on { "ImeOff" } else { "ImeOn" });
+                continue;
+            }
+            if is_on && !key.near.is_empty() {
+                state.link.near(&key.name, key.near);
+            }
+            send::press(&key.name);
+        }
+        let due = state.board.due();
+        // 指が動くたびに合わせ直すと、いつまでも鳴らない
+        let is_same = std::mem::replace(&mut state.timer, due) == due;
+        drop(state);
+        self.redraw();
+        if is_same {
+            return;
+        }
+        unsafe {
+            match due {
+                Some(due) => {
+                    let left = due.saturating_duration_since(Instant::now());
+                    SetTimer(Some(self.main), HOLD, left.as_millis() as u32 + 1, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.main), HOLD);
+                }
+            }
+        }
+    }
+
+    /// タッチと入力欄の様子に合わせて、出したり隠したりする。
+    fn look(&self) {
+        let mut state = self.state.borrow_mut();
+        let is_touching = is_touching();
+        let is_field = state.focused || has_caret();
+        state.away = if is_field { 0 } else { state.away + 1 };
+        // 欄から欄へ移る途中で隠さない
+        let has_left = state.away >= 2;
+        state.is_dismissed &= !has_left;
+        let is_over = state.lonely.is_some_and(|since| since.elapsed() > LONELY);
+        let (is_shown, enabled) = (state.is_shown, state.enabled && !is_over);
+        let opens = enabled && !is_shown && is_touching && is_field && !state.is_dismissed;
+        let closes = is_shown && state.is_automatic && (has_left || !enabled);
+        drop(state);
+        if opens {
+            self.show(true);
+        } else if closes {
+            self.hide(false);
+        }
+        let is_shown = self.state.borrow().is_shown;
+        if !is_shown && !enabled {
+            unsafe { PostQuitMessage(0) };
+        }
+        self.show_button(enabled && is_touching && !is_shown);
+    }
+
+    fn show(&self, is_automatic: bool) {
+        let mut state = self.state.borrow_mut();
+        state.colors = Colors::current();
+        state.is_automatic = is_automatic;
+        state.is_dismissed = false;
+        state.is_shown = true;
+        drop(state);
+        self.show_button(false);
+        // 作業領域を分けてもらい、アプリの入力欄がキーの下に隠れないようにする
+        if !self.state.borrow().is_docked {
+            let docked = self.dock(ABM_NEW, &mut self.bar_data());
+            self.state.borrow_mut().is_docked = docked;
+        }
+        self.place();
+        let _ = unsafe { ShowWindow(self.main, SW_SHOWNOACTIVATE) };
+        self.redraw();
+    }
+
+    fn hide(&self, is_dismissed: bool) {
+        let mut state = self.state.borrow_mut();
+        state.cancel();
+        state.is_dismissed = is_dismissed;
+        state.is_shown = false;
+        let is_docked = std::mem::take(&mut state.is_docked);
+        drop(state);
+        let _ = unsafe { ShowWindow(self.main, SW_HIDE) };
+        if is_docked {
+            self.dock(ABM_REMOVE, &mut self.bar_data());
+        }
+    }
+
+    fn bar_data(&self) -> APPBARDATA {
+        APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: self.main,
+            uCallbackMessage: DOCK,
+            uEdge: ABE_BOTTOM,
+            ..Default::default()
+        }
+    }
+
+    fn dock(&self, message: u32, data: &mut APPBARDATA) -> bool {
+        unsafe { SHAppBarMessage(message, data) != 0 }
+    }
+
+    /// 前面のアプリがある画面の、全体と作業領域。
+    fn monitor(&self) -> (RECT, RECT) {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+            let _ = GetMonitorInfoW(monitor, &mut info);
+        }
+        (info.rcMonitor, info.rcWork)
+    }
+
+    /// 画面の下端に置く。
+    fn place(&self) {
+        if !self.state.borrow().is_shown {
+            return;
+        }
+        let (whole, work) = self.monitor();
+        // 拡大率は、置いた先の画面で決まる
+        let move_to = |area: &RECT| unsafe {
+            let (width, height) = (area.right - area.left, area.bottom - area.top);
+            let flags = SWP_NOACTIVATE;
+            let top = Some(HWND_TOPMOST);
+            let _ = SetWindowPos(self.main, top, area.left, area.top, width, height, flags);
+            (width, height)
+        };
+        move_to(&RECT {
+            top: whole.bottom - 1,
+            ..whole
+        });
+        let scale = unsafe { GetDpiForWindow(self.main) }.max(96) as f32 / 96.0;
+        let limit = (whole.bottom - whole.top) as f32 * MAX_SCREEN / 4.0;
+        let row = (ROW * scale).min(limit);
+        let height = (STRIP * scale + 4.0 * row) as i32;
+        let is_docked = self.state.borrow().is_docked;
+        let area = if is_docked {
+            let mut data = self.bar_data();
+            data.rc = RECT {
+                top: whole.bottom - height,
+                ..whole
+            };
+            self.dock(ABM_QUERYPOS, &mut data);
+            // タスクバーがあれば、その上に置く
+            data.rc.top = data.rc.bottom - height;
+            self.dock(ABM_SETPOS, &mut data);
+            data.rc
+        } else {
+            RECT {
+                top: work.bottom - height,
+                ..work
+            }
+        };
+        let size = move_to(&area);
+        let mut state = self.state.borrow_mut();
+        (state.scale, state.size) = (scale, size);
+        let width = (size.0 as f32).min(MAX_WIDTH * scale);
+        state.board.resize(Size {
+            left: (size.0 as f32 - width) / 2.0,
+            strip: STRIP * scale,
+            width,
+            row,
+            gap: GAP * scale,
+            min_choice: MIN_CHOICE * scale,
+        });
+        state.arrange_items();
+        drop(state);
+        self.redraw();
+    }
+
+    fn show_button(&self, is_shown: bool) {
+        let is_visible = unsafe { IsWindowVisible(self.button) }.as_bool();
+        if is_shown == is_visible {
+            return;
+        }
+        if is_shown {
+            self.state.borrow_mut().colors = Colors::current();
+            self.place_button();
+        }
+        let command = if is_shown { SW_SHOWNOACTIVATE } else { SW_HIDE };
+        let _ = unsafe { ShowWindow(self.button, command) };
+    }
+
+    /// 画面の右端に置く。
+    fn place_button(&self) {
+        let (_, work) = self.monitor();
+        let scale = unsafe { GetDpiForWindow(self.button) }.max(96) as f32 / 96.0;
+        let size = (BUTTON * scale) as i32;
+        let room = (work.bottom - work.top - size).max(0) as f32;
+        let top = work.top + (room * self.state.borrow().button_at) as i32;
+        let place = Some(HWND_TOPMOST);
+        let left = work.right - size;
+        let _ = unsafe { SetWindowPos(self.button, place, left, top, size, size, SWP_NOACTIVATE) };
+    }
+
+    fn paint_button(&self) {
+        let colors = self.state.borrow().colors;
+        let mut place = RECT::default();
+        let _ = unsafe { GetClientRect(self.button, &mut place) };
+        let area = Area {
+            left: 0.0,
+            top: 0.0,
+            right: place.right as f32,
+            bottom: place.bottom as f32,
+        };
+        Canvas::paint(self.button, place.right, place.bottom, |canvas| {
+            canvas.plate(area, colors.key, 0.0, Some(colors.line));
+            canvas.text("あ", area, colors.text, area.width() * 0.45);
+        });
+    }
+
+    /// 触れて離すと画面キーボードを出す。縦に動かすと、じゃまにならない所へ移せる。
+    fn touch_button(&self, message: u32, pointer: u32, at: POINT) {
+        let drag = self.state.borrow().button_drag;
+        match (message, drag) {
+            (WM_POINTERDOWN, _) => {
+                self.state.borrow_mut().button_drag = Some((pointer, at.y, false));
+            }
+            (WM_POINTERUPDATE, Some((id, from, has_moved))) if id == pointer => {
+                let (_, work) = self.monitor();
+                let mut place = RECT::default();
+                let _ = unsafe { GetClientRect(self.button, &mut place) };
+                if !has_moved && (at.y - from).abs() < place.bottom / 4 {
+                    return;
+                }
+                let room = (work.bottom - work.top - place.bottom).max(1) as f32;
+                let top = (at.y - work.top - place.bottom / 2) as f32;
+                let mut state = self.state.borrow_mut();
+                state.button_at = (top / room).clamp(0.0, 1.0);
+                state.button_drag = Some((id, from, true));
+                drop(state);
+                self.place_button();
+            }
+            (WM_POINTERUP, Some((id, _, has_moved))) if id == pointer => {
+                self.state.borrow_mut().button_drag = None;
+                if !has_moved {
+                    self.show(false);
+                }
+            }
+            _ => {}
+        }
+    }
+}

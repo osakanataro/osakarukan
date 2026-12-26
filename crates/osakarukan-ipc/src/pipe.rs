@@ -48,7 +48,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use crate::{Answer, Manage, Reply, Request, encode, read};
+use crate::{Answer, Glance, Manage, Reply, Request, encode, read};
 
 const BUFFER: u32 = 64 * 1024;
 /// 普通のアプリの整合性レベル。
@@ -351,11 +351,30 @@ impl Client {
         self.send(&Request::Manage(request), timeout)
     }
 
-    fn send<T: DeserializeOwned>(&mut self, request: &Request, timeout: Duration) -> Result<T> {
-        let mut stream = Timed {
+    /// 返事のない依頼を送る。相手が忙しくても待たない。
+    pub fn tell(&mut self, request: &Request, timeout: Duration) -> Result<()> {
+        let bytes = encode(request)?;
+        self.until(timeout).write_all(&bytes)
+    }
+
+    /// 画面キーボードに出すものを、接続が切れるまで受け取り続ける。
+    pub fn watch(&mut self, mut see: impl FnMut(Glance)) -> Result<()> {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        self.tell(&Request::Watch, Duration::from_secs(1))?;
+        loop {
+            see(read(&mut self.until(DAY))?);
+        }
+    }
+
+    fn until(&mut self, timeout: Duration) -> Timed<'_> {
+        Timed {
             client: self,
             until: Instant::now() + timeout,
-        };
+        }
+    }
+
+    fn send<T: DeserializeOwned>(&mut self, request: &Request, timeout: Duration) -> Result<T> {
+        let mut stream = self.until(timeout);
         stream.write_all(&encode(request)?)?;
         read(&mut stream)
     }

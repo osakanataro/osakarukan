@@ -17,10 +17,10 @@ $before = $env:CARGO_ENCODED_RUSTFLAGS, $env:CL
 $env:CARGO_ENCODED_RUSTFLAGS = ($folders.Keys | ForEach-Object { "--remap-path-prefix=$_=$($folders[$_])" }) -join [char]0x1f
 $env:CL = ($folders.Keys | ForEach-Object { "/d1trimfile:`"$_\\`"" }) -join ' '
 
-Invoke-Checked cargo @('build', '--release', '-p', 'osakarukan-server', '-p', 'osakarukan-tsf', '-p', 'osakarukan-settings')
+Invoke-Checked cargo @('build', '--release', '-p', 'osakarukan-server', '-p', 'osakarukan-tsf', '-p', 'osakarukan-settings', '-p', 'osakarukan-keyboard')
 $env:CARGO_ENCODED_RUSTFLAGS, $env:CL = $before
 
-foreach ($name in 'osakarukan-server.exe', 'osakarukan.dll', 'osakarukan-settings.exe') {
+foreach ($name in 'osakarukan-server.exe', 'osakarukan.dll', 'osakarukan-settings.exe', 'osakarukan-keyboard.exe') {
     # 1バイトを1文字として読み、UTF-8とUTF-16のどちらの形でも探す
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$target\release\$name")).Replace('/', '\')
     foreach ($folder in $HOME, ($HOME.ToCharArray() -join "`0")) {
@@ -39,6 +39,7 @@ if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse }
 New-Item -ItemType Directory -Force "$stage\model" | Out-Null
 $files = @(
     "$target\release\osakarukan-server.exe", "$target\release\osakarukan.dll", "$target\release\osakarukan-settings.exe",
+    "$target\release\osakarukan-keyboard.exe",
     "$root\models\mozc.dict", "$root\licenses\output\licenses.txt"
 )
 $files | ForEach-Object { Copy-Item -LiteralPath $_ $stage }

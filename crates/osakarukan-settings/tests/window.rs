@@ -300,6 +300,20 @@ fn settings_can_be_changed_from_the_window() {
     screen.click(105);
     let now = status(&mut client).preferences;
     assert!(!now.prediction && !now.learning && now.correction);
+    // 画面キーボードは、オンにすると動き出し、オフにすると終わる
+    assert_eq!(screen.send(106, BM_GETCHECK, 0), 0);
+    let class = std::env::var(TEST_NAME).unwrap();
+    let class = HSTRING::from(format!("osakarukan-keyboard-{class}"));
+    let is_running = || unsafe { FindWindowW(&class, None) }.is_ok();
+    screen.click(106);
+    assert!(status(&mut client).preferences.keyboard);
+    wait("画面キーボードが動かない", || {
+        is_running().then_some(())
+    });
+    screen.click(106);
+    wait("画面キーボードが終わらない", || {
+        (!is_running()).then_some(())
+    });
     screen.click(102);
     screen.click(103);
     // キー割り当ては、矢印キーで選ぶ
@@ -310,7 +324,7 @@ fn settings_can_be_changed_from_the_window() {
     let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
     assert_eq!(
         saved,
-        "style=atok\nlearning=on\nprediction=on\ncorrection=on\n"
+        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\n"
     );
 
     // 打ち直し：一覧と、種類ごとの回数

@@ -20,6 +20,7 @@
 - `crates/osakarukan-server`：変換を行うプロセス
 - `crates/osakarukan-ipc`：DLL、設定画面と、変換プロセスの間の通信
 - `crates/osakarukan-settings`：Windowsの設定画面
+- `crates/osakarukan-keyboard`：Windowsの画面キーボード
 - `crates/osakarukan-android`：Androidのアプリから変換エンジンを使うための部分
 - `crates/osakarukan-host`：変換エンジンの読み込みと管理。両方のOSで使う
 - `android`：Android用のアプリ
@@ -110,7 +111,7 @@ IMEとしての動作を確かめる結合テストは、ふだんは省かれ�
 $env:OSAKARUKAN_BUILD = "$env:CARGO_TARGET_DIR\release"
 $env:OSAKARUKAN_MODEL = "$PWD\models\model.gguf"
 $env:OSAKARUKAN_DICT = "$PWD\models\mozc.dict"
-cargo test --release -p osakarukan-tsf -p osakarukan-server -p osakarukan-settings -- --ignored
+cargo test --release -p osakarukan-tsf -p osakarukan-server -p osakarukan-settings -p osakarukan-keyboard -- --ignored
 ```
 
 ## Android版（Googlebookを含む）

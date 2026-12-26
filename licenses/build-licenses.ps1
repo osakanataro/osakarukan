@@ -23,7 +23,7 @@ Add-Part 'karukan-engine（一部を変更）　https://github.com/togatoga/karu
 $trees = @(
     , @('-p', 'osakarukan-android', '--target', 'aarch64-linux-android')
     , @('-p', 'osakarukan-android', '--target', 'x86_64-linux-android')
-    , @('-p', 'osakarukan-tsf', '-p', 'osakarukan-server', '-p', 'osakarukan-settings', '--target', 'x86_64-pc-windows-msvc')
+    , @('-p', 'osakarukan-tsf', '-p', 'osakarukan-server', '-p', 'osakarukan-settings', '-p', 'osakarukan-keyboard', '--target', 'x86_64-pc-windows-msvc')
 )
 $names = foreach ($tree in $trees) {
     cargo tree --locked --manifest-path "$root\Cargo.toml" @tree -e 'normal' --prefix none -f '{p}'

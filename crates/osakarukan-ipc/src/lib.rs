@@ -36,6 +36,15 @@ pub enum Request {
         /// カーソルか選んだ範囲の、前にある文。
         before: String,
     },
+    /// 文字を入れる欄に移ったか、離れたか。返事はない。
+    Focus(bool),
+    /// 次に打つキーが、画面キーボードのものであること。`near`は`Touch`と同じ。
+    Near {
+        key: String,
+        near: Vec<(char, u32)>,
+    },
+    /// 画面キーボードに出すものを、変わるたびに受け取る。返事は`Glance`で、つないでいる間続く。
+    Watch,
     /// 設定画面からの依頼。返事は`Reply`ではなく`Answer`。
     Manage(Manage),
 }
@@ -99,6 +108,9 @@ pub struct Preferences {
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。前の版の設定画面は送らない。
     #[serde(default)]
     pub correction: bool,
+    /// タッチしたときに画面キーボードを出す。Windows版だけの設定。
+    #[serde(default)]
+    pub keyboard: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +171,17 @@ pub struct Reply {
     /// 再変換のやり取り。
     #[serde(default)]
     pub again: Option<Again>,
+}
+
+/// 画面キーボードに伝えるもの。
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Glance {
+    /// 設定で画面キーボードを使うことにしているか。
+    pub enabled: bool,
+    /// 文字を入れる欄にいるか。
+    pub focused: bool,
+    /// 今の入力先に出ているもの。
+    pub screen: Screen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

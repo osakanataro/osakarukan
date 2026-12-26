@@ -51,14 +51,15 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
                 });
             }
         }
-        // `Store::answer`で扱う
-        Request::Manage(_) => {}
+        // 変換プロセスと`Store::answer`で扱う
+        Request::Manage(_) | Request::Focus(_) | Request::Near { .. } | Request::Watch => {}
     }
     reply.screen = screen(input);
     reply
 }
 
-fn screen(input: &Input) -> Screen {
+/// 画面に出すもの。
+pub fn screen(input: &Input) -> Screen {
     let view = input.view();
     let page = view.selected.unwrap_or(0) / PAGE;
     Screen {

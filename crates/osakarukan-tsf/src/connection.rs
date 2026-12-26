@@ -48,6 +48,16 @@ impl Connection {
         self.private = private;
     }
 
+    /// 文字を入れる欄にいるかを知らせる。返事を待たず、つながっていなければ何もしない。
+    pub fn tell_focus(&mut self, focused: bool) {
+        const SHORT: Duration = Duration::from_millis(50);
+        let told = |client: &mut Client| client.tell(&Request::Focus(focused), SHORT).is_ok();
+        if self.client.as_mut().is_some_and(|client| !told(client)) {
+            self.client = None;
+            self.failed = Some(Instant::now());
+        }
+    }
+
     fn send(&mut self, request: &Request) -> Option<Reply> {
         let reply = self.client.as_mut()?.request(request, TIMEOUT).ok();
         if reply.is_none() {

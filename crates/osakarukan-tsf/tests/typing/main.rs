@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME};
-use osakarukan_ipc::{Manage, Preferences, Report};
+use osakarukan_ipc::{Glance, Manage, Preferences, Report};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
@@ -150,9 +150,14 @@ impl App {
 
     /// 1つのキーを押す。IMEが処理したかを返す。
     fn key(&self, key: u16) -> bool {
+        self.code(key.into())
+    }
+
+    /// 上の16ビットに文字が入ることもあるキー。
+    fn code(&self, key: usize) -> bool {
         let sink: ITfKeyEventSink = self.service.cast().unwrap();
         let started = Instant::now();
-        let (key, none) = (WPARAM(key.into()), LPARAM(0));
+        let (key, none) = (WPARAM(key), LPARAM(0));
         let is_used = unsafe {
             sink.OnTestKeyDown(&self.seen, key, none).unwrap().as_bool()
                 && sink.OnKeyDown(&self.seen, key, none).unwrap().as_bool()
@@ -271,6 +276,19 @@ fn document(manager: &ITfThreadMgr, client: u32) -> (ITfDocumentMgr, ITfContext)
         document.Push(&context).unwrap();
         (document, context)
     }
+}
+
+/// 画面キーボードと同じように、出すものを受け取る。
+fn watch() -> std::sync::mpsc::Receiver<Glance> {
+    let (sender, glances) = std::sync::mpsc::channel();
+    let mut client = Client::connect().unwrap();
+    std::thread::spawn(move || {
+        client.watch(|glance| {
+            let _ = sender.send(glance);
+        })
+    });
+    glances.recv().unwrap();
+    glances
 }
 
 fn candidate_window() -> Option<HWND> {
@@ -474,6 +492,7 @@ fn types_into_an_application_without_registration() {
             learning,
             prediction: true,
             correction: false,
+            keyboard: false,
         };
         let request = Manage::Set(preferences);
         let mut client = Client::connect().unwrap();
@@ -507,6 +526,7 @@ fn types_into_an_application_without_registration() {
 
     // 未確定のまま別の欄に移ると、見えていた文字が残り、移った先には持ち込まない
     app.type_keys("ai");
+    let glances = watch();
     let (other, other_context) = document(&app.manager, app.client);
     // テストは画面の前面に出ないので、TSFからの通知の代わりに直接伝える
     let focus: ITfThreadMgrEventSink = app.service.cast().unwrap();
@@ -520,6 +540,16 @@ fn types_into_an_application_without_registration() {
     assert_eq!(app.text(), format!("{chosen}あいう"));
     assert!(app.key(ENTER));
     drop(other_context);
+    // 画面キーボードには、欄に移ったことと、打っている文字が伝わる
+    std::thread::sleep(Duration::from_millis(200));
+    let seen: Vec<_> = glances.try_iter().collect();
+    assert!(seen.iter().any(|glance| glance.focused), "{seen:?}");
+    let typed = |glance: &Glance| glance.screen.parts.iter().any(|part| part.text == "う");
+    assert!(seen.iter().any(typed), "{seen:?}");
+    // キーのない文字は、文字のまま送られてくる
+    assert!(app.code(0x300C << 16 | 0xE7));
+    assert!(app.text().ends_with('「'), "{}", app.text());
+    while app.key(ESCAPE) {}
 
     // 入力が禁止された欄では、何もしない
     let compartments: ITfCompartmentMgr = app.context.cast().unwrap();

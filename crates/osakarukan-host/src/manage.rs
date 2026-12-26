@@ -47,6 +47,11 @@ impl Store {
         self.settings.style
     }
 
+    /// タッチしたときに画面キーボードを出すか。
+    pub fn keyboard(&self) -> bool {
+        self.settings.keyboard
+    }
+
     fn learning(&self) -> PathBuf {
         self.folder.join("learning.dat")
     }
@@ -87,6 +92,7 @@ impl Store {
                     learning: preferences.learning,
                     prediction: preferences.prediction,
                     correction: preferences.correction,
+                    keyboard: preferences.keyboard,
                 };
                 settings.save(&self.folder.join("settings.txt"))?;
                 for input in inputs.values_mut() {
@@ -166,6 +172,7 @@ impl Store {
                 learning: self.settings.learning,
                 prediction: self.settings.prediction,
                 correction: self.settings.correction,
+                keyboard: self.settings.keyboard,
             },
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),

@@ -49,6 +49,7 @@ const PREDICTION: u16 = 102;
 const LEARNING: u16 = 103;
 const LICENSES: u16 = 104;
 const CORRECTION: u16 = 105;
+const KEYBOARD: u16 = 106;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -285,10 +286,20 @@ impl Window {
             "オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。",
             (49, 220, 530, 40),
         )?;
+        check(
+            KEYBOARD,
+            "タッチしたときに画面キーボードを出す",
+            (30, 264, 540, 24),
+        )?;
+        label(
+            0,
+            "Windowsのタッチ キーボードも出るときは、Windowsの設定で出ないようにしてください。",
+            (49, 290, 530, 40),
+        )?;
         label(
             0,
             "変更は、すぐにすべてのアプリに反映されます。",
-            (30, 274, 540, 20),
+            (30, 340, 540, 20),
         )?;
         button(0, LICENSES, "ライセンス...", (485, 384, 110, 28))?;
 
@@ -585,7 +596,7 @@ impl Window {
         }
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
-        for id in [STYLE, PREDICTION, CORRECTION, LEARNING] {
+        for id in [STYLE, PREDICTION, CORRECTION, LEARNING, KEYBOARD] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
         if let Some(Status { preferences, .. }) = status {
@@ -595,6 +606,7 @@ impl Window {
                 (PREDICTION, preferences.prediction),
                 (CORRECTION, preferences.correction),
                 (LEARNING, preferences.learning),
+                (KEYBOARD, preferences.keyboard),
             ] {
                 let check = if on { BST_CHECKED } else { BST_UNCHECKED };
                 send(self.control(id), BM_SETCHECK, check.0 as usize, 0);
@@ -610,6 +622,7 @@ impl Window {
             learning: is_on(LEARNING),
             prediction: is_on(PREDICTION),
             correction: is_on(CORRECTION),
+            keyboard: is_on(KEYBOARD),
         };
         self.say("");
         let report = self.ask(Manage::Set(preferences));
@@ -767,7 +780,8 @@ impl Window {
 
     fn command(&self, id: u16, code: u32) {
         match (id, code) {
-            (STYLE, CBN_SELCHANGE) | (PREDICTION | CORRECTION | LEARNING, BN_CLICKED) => self.set(),
+            (STYLE, CBN_SELCHANGE)
+            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD, BN_CLICKED) => self.set(),
             (SEARCH, EN_CHANGE) => {
                 self.say("");
                 self.load_learned();

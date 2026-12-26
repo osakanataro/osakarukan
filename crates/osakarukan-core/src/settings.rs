@@ -16,6 +16,8 @@ pub struct Settings {
     pub prediction: bool,
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。
     pub correction: bool,
+    /// タッチしたときに画面キーボードを出す。Windows版だけで使う。
+    pub keyboard: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +27,7 @@ impl Default for Settings {
             learning: true,
             prediction: true,
             correction: false,
+            keyboard: false,
         }
     }
 }
@@ -56,17 +59,19 @@ impl Settings {
             learning: find("learning") == Some("on"),
             prediction: find("prediction") != Some("off"),
             correction: find("correction") == Some("on"),
+            keyboard: find("keyboard") == Some("on"),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let switch = |on| if on { "on" } else { "off" };
         let text = format!(
-            "style={}\nlearning={}\nprediction={}\ncorrection={}\n",
+            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\n",
             self.style.name(),
             switch(self.learning),
             switch(self.prediction),
             switch(self.correction),
+            switch(self.keyboard),
         );
         file::replace(path, &[text.as_bytes()]).context("設定を保存できません")
     }
@@ -87,6 +92,7 @@ mod tests {
                 learning: false,
                 prediction: false,
                 correction: true,
+                keyboard: true,
             };
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path), settings);

@@ -53,6 +53,7 @@ ja.FinishedLabel=osakarukanのインストールが終わりました。%n%nWin+
 Source: "{#Stage}\osakarukan-server.exe"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\mozc.dict"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\model\*"; DestDir: "{app}\model"; Flags: {#Other}{#Stop}
+Source: "{#Stage}\osakarukan-keyboard.exe"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\osakarukan-settings.exe"; DestDir: "{app}"; Flags: {#Other}
 Source: "{#Stage}\licenses.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Stage}\osakarukan.dll"; DestDir: "{app}"; Flags: {#Dll}
@@ -72,6 +73,7 @@ Type: dirifempty; Name: "{app}"
 
 [Icons]
 Name: "{commonprograms}\osakarukan の設定"; Filename: "{app}\osakarukan-settings.exe"
+Name: "{commonprograms}\osakarukan の画面キーボード"; Filename: "{app}\osakarukan-keyboard.exe"
 #endif
 
 #ifndef RuntimeKey
@@ -115,12 +117,12 @@ begin
 end;
 
 #ifndef Inspect
-// 変換プロセスは、次にキーを打ったときにDLLが起動し直す
+// 変換プロセスは、次にキーを打ったときにDLLが起動し直す。画面キーボードは、変換プロセスが起動し直す
 procedure StopServer;
 var
   Code: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM osakarukan-server.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM osakarukan-server.exe /IM osakarukan-keyboard.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
 // ランタイムを同梱していた版のファイルを消す前に、変換プロセスを止める

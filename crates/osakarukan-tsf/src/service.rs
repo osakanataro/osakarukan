@@ -15,6 +15,7 @@ use windows::Win32::UI::TextServices::{
     ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource,
     ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
     ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
+    TS_SS_TRANSITORY,
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -87,23 +88,29 @@ impl State {
         self.connection.borrow_mut().request(request)
     }
 
+    /// 文字を入れる欄にいるかを、画面キーボードのために知らせる。
+    ///
+    /// 古い仕組みのアプリでは、ボタンなどでも欄があるように見えるので、欄にいないとする。
+    /// その欄は、画面キーボードがカーソルの有無で見分ける。
+    fn tell_focus(&self, document: Option<&ITfDocumentMgr>) {
+        let is_field = document.is_some_and(|document| unsafe {
+            let Ok(context) = document.GetTop() else {
+                return false;
+            };
+            let is_old = context
+                .GetStatus()
+                .is_ok_and(|status| status.dwStaticFlags & TS_SS_TRANSITORY != 0);
+            !is_old && !is_disabled(&context)
+        });
+        self.connection.borrow_mut().tell_focus(is_field);
+    }
+
     /// このアプリの、この位置で日本語を入力してよいか。記録してよいかも、ここで調べる。
     fn is_allowed(&self, context: &ITfContext, client: u32) -> bool {
         if self.composition.borrow().is_some() {
             return true;
         }
-        let is_set = |id| -> Result<bool> {
-            let compartments: ITfCompartmentMgr = context.cast()?;
-            let value = unsafe { compartments.GetCompartment(id)?.GetValue()? };
-            Ok(edit::number_of(&value) != 0)
-        };
-        let is_disabled = [
-            &GUID_COMPARTMENT_KEYBOARD_DISABLED,
-            &GUID_COMPARTMENT_EMPTYCONTEXT,
-        ]
-        .into_iter()
-        .any(|id| is_set(id).unwrap_or(false));
-        if is_disabled {
+        if is_disabled(context) {
             return false;
         }
         // 調べられなければ、前に分かったことを変えない
@@ -116,7 +123,7 @@ impl State {
     }
 
     fn test(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
-        let Some(name) = keys::name(key.0 as u16) else {
+        let Some(name) = keys::name(key.0) else {
             return Ok(false.into());
         };
         // オフの間の普通の文字は、変換プロセスに尋ねるまでもなくアプリに渡す
@@ -175,14 +182,28 @@ impl State {
     }
 }
 
+/// アプリが、ここでは文字を入れられないとしているか。
+fn is_disabled(context: &ITfContext) -> bool {
+    let is_set = |id| -> Result<bool> {
+        let compartments: ITfCompartmentMgr = context.cast()?;
+        let value = unsafe { compartments.GetCompartment(id)?.GetValue()? };
+        Ok(edit::number_of(&value) != 0)
+    };
+    [
+        &GUID_COMPARTMENT_KEYBOARD_DISABLED,
+        &GUID_COMPARTMENT_EMPTYCONTEXT,
+    ]
+    .into_iter()
+    .any(|id| is_set(id).unwrap_or(false))
+}
+
 impl TextService_Impl {
     fn press(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
         // 確認をせずに送ってくるアプリもあるので、ここでも確かめる
         if !self.test(context, key)?.as_bool() {
             return Ok(false.into());
         }
-        let Some(reply) = keys::name(key.0 as u16).and_then(|name| self.ask(&Request::Press(name)))
-        else {
+        let Some(reply) = keys::name(key.0).and_then(|name| self.ask(&Request::Press(name))) else {
             self.lost();
             return Ok(false.into());
         };
@@ -304,9 +325,15 @@ impl ITfTextInputProcessorEx_Impl for TextService_Impl {
 impl ITfKeyEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         guard(|| {
-            if !foreground.as_bool() {
+            let document = if foreground.as_bool() {
+                self.active()
+                    .and_then(|active| unsafe { active.manager.GetFocus() })
+                    .ok()
+            } else {
                 self.window.hide();
-            }
+                None
+            };
+            self.tell_focus(document.as_ref());
             Ok(())
         })
     }
@@ -365,12 +392,13 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
         Ok(())
     }
 
-    fn OnSetFocus(&self, _: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
+    fn OnSetFocus(&self, next: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
         guard(|| {
             // 移った先の欄に、前の欄の未確定の文字を持ち込まない
             if self.end_composition() {
                 self.ask(&Request::Discard);
             }
+            self.tell_focus(next.as_ref());
             Ok(())
         })
     }

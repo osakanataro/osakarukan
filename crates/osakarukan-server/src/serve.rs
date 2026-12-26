@@ -3,15 +3,17 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
-use osakarukan_host::{Store, answer};
+use osakarukan_host::{Store, answer, screen};
 use osakarukan_ipc::pipe::{For, Listener, is_trusted};
-use osakarukan_ipc::{Answer, Manage, Reply, Request, read, write};
+use osakarukan_ipc::{Answer, Glance, Manage, Reply, Request, read, write};
+
+use crate::watch::{Hint, Watchers, start_keyboard};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -63,6 +65,9 @@ impl Options {
 enum Event {
     Request(u64, Request, Sender<Reply>),
     Manage(Manage, Sender<Answer>),
+    Focus(u64, bool),
+    Near(Hint),
+    Watch(Sender<Glance>),
     Closed(u64),
 }
 
@@ -113,6 +118,33 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
                 write(&mut pipe, &answers.recv()?)?;
                 continue;
             }
+            // 返事をしない。DLLは待たない
+            Request::Focus(focused) => {
+                events.send(Event::Focus(id, focused))?;
+                continue;
+            }
+            Request::Near { .. } | Request::Watch if !is_trusted(&pipe) => {
+                bail!("許可していない依頼です")
+            }
+            Request::Near { key, near } => {
+                events.send(Event::Near(Hint {
+                    key,
+                    near,
+                    since: Instant::now(),
+                }))?;
+                // この後に打つキーより先に届いたことだけを伝える
+                write(&mut pipe, &Reply::default())?;
+                continue;
+            }
+            Request::Watch => {
+                let (glance, glances) = channel();
+                events.send(Event::Watch(glance))?;
+                drop((reply, answer));
+                for glance in glances {
+                    write(&mut pipe, &glance)?;
+                }
+                return Ok(());
+            }
             request => request,
         };
         events.send(Event::Request(id, request, reply.clone()))?;
@@ -123,6 +155,11 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
 /// すべてのアプリの依頼を、1つのエンジンで順に処理する。
 fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> Result<()> {
     let mut inputs: HashMap<u64, Input> = HashMap::new();
+    let mut watchers = Watchers::new(store.keyboard());
+    let mut hint: Option<Hint> = None;
+    if store.keyboard() {
+        start_keyboard();
+    }
     loop {
         match events.recv_timeout(SAVE_AFTER) {
             Ok(Event::Request(id, request, reply)) => {
@@ -133,16 +170,34 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     }
                 };
                 let is_press = matches!(request, Request::Press(_));
-                let _ = reply.send(answer(engine, input, &request));
+                let request = match request {
+                    Request::Press(key) => Hint::apply(&mut hint, key),
+                    request => request,
+                };
+                let answer = answer(engine, input, &request);
+                watchers.show(id, &answer.screen);
+                let _ = reply.send(answer);
                 if is_press {
                     // 次のキーが来るまでの間に、変換を進めておく
                     let _ = input.prepare(engine);
                 }
             }
             Ok(Event::Manage(request, answer)) => {
+                let had_keyboard = store.keyboard();
                 let _ = answer.send(store.answer(engine, &mut inputs, request));
+                watchers.enable(store.keyboard());
+                if store.keyboard() && !had_keyboard {
+                    start_keyboard();
+                }
             }
+            Ok(Event::Focus(id, focused)) => {
+                let screen = inputs.get(&id).map(screen).unwrap_or_default();
+                watchers.focus(id, focused, screen);
+            }
+            Ok(Event::Near(next)) => hint = Some(next),
+            Ok(Event::Watch(glance)) => watchers.add(glance),
             Ok(Event::Closed(id)) => {
+                watchers.focus(id, false, Default::default());
                 inputs.remove(&id);
             }
             Err(RecvTimeoutError::Timeout) => {

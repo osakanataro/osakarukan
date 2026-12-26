@@ -4,8 +4,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
     ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_CONVERT, VK_DELETE, VK_DOWN, VK_END,
     VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_IME_OFF, VK_IME_ON, VK_INSERT, VK_KANJI, VK_LCONTROL,
-    VK_LEFT, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NONCONVERT, VK_PRIOR, VK_RCONTROL, VK_RETURN,
-    VK_RIGHT, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_LEFT, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NONCONVERT, VK_PACKET, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 // 日本語キーボードのキー。winuser.hに名前がないか、別の意味の名前しかない
@@ -19,7 +19,9 @@ fn is_down(key: VIRTUAL_KEY) -> bool {
 }
 
 /// 送るキーの名前。IMEが扱わないキーなら`None`。
-pub fn name(key: u16) -> Option<String> {
+pub fn name(key: usize) -> Option<String> {
+    // 上の16ビットには、キーのない文字を送られたときに、その文字が入る
+    let (key, sent) = (key as u16, (key >> 16) as u16);
     let is_zenkaku = key == VK_KANJI.0 || ZENKAKU.contains(&key);
     // Altは、英語キーボードの「Alt+`」が半角/全角として届くときだけ通す
     if is_down(VK_LWIN) || is_down(VK_RWIN) || is_down(VK_MENU) && !is_zenkaku {
@@ -27,6 +29,10 @@ pub fn name(key: u16) -> Option<String> {
     }
     if is_zenkaku {
         return Some("Zenkaku".into());
+    }
+    if key == VK_PACKET.0 {
+        let c = char::from_u32(sent.into())?;
+        return (!c.is_control()).then(|| c.into());
     }
     let ctrl = is_down(VK_CONTROL);
     let shift = is_down(VK_SHIFT) || key == KATAKANA;

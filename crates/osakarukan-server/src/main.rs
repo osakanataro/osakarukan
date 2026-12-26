@@ -6,6 +6,8 @@
 
 #[cfg(windows)]
 mod serve;
+#[cfg(windows)]
+mod watch;
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
