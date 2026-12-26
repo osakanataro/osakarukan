@@ -560,6 +560,7 @@ fn types_into_an_application_without_registration() {
     let chosen = reconverts(&app, &chosen);
 
     let chosen = keeps_private_fields_out(&app, &chosen);
+    let chosen = offers_the_next_word(&app, &chosen);
 
     // 未確定のまま別の欄に移ると、見えていた文字が残り、移った先には持ち込まない
     app.type_keys("ai");
@@ -581,6 +582,7 @@ fn types_into_an_application_without_registration() {
     std::thread::sleep(Duration::from_millis(200));
     let seen: Vec<_> = glances.try_iter().collect();
     assert!(seen.iter().any(|glance| glance.focused), "{seen:?}");
+    assert!(seen.iter().any(|glance| glance.field.0 > 0), "{seen:?}");
     let typed = |glance: &Glance| glance.screen.parts.iter().any(|part| part.text == "う");
     assert!(seen.iter().any(typed), "{seen:?}");
     // キーのない文字は、文字のまま送られてくる
@@ -708,6 +710,73 @@ fn inside_a_sandbox() {
     unsafe { app.service.Deactivate().unwrap() };
     unsafe { app.manager.Deactivate().unwrap() };
     writeln!(log, "終わり").unwrap();
+}
+
+/// 続けて確定した語の組を覚え、画面キーボードで次の語を選べる。カーソルを動かしたら、つなげない。
+fn offers_the_next_word(app: &App, before: &str) -> String {
+    let set = |keyboard| {
+        let preferences = Preferences {
+            style: "ms-ime".into(),
+            learning: true,
+            prediction: true,
+            correction: false,
+            keyboard,
+            following: true,
+            marks: false,
+        };
+        let mut client = Client::connect().unwrap();
+        let answer = client.manage(Manage::Set(preferences), Duration::from_secs(3));
+        answer.unwrap().unwrap();
+    };
+    let glances = watch();
+    let shown = || {
+        std::thread::sleep(Duration::from_millis(150));
+        pump();
+        let last = glances.try_iter().last();
+        last.map(|glance| glance.screen.following)
+            .unwrap_or_default()
+    };
+    let enter = |keys: &str| {
+        app.type_keys(keys);
+        assert!(app.key(ENTER));
+        shown()
+    };
+    // 画面キーボードを使わない間は、記録しない
+    for _ in 0..3 {
+        enter("arigatou");
+        enter("gozaimasu");
+    }
+    set(true);
+    for _ in 0..2 {
+        assert_eq!(enter("arigatou"), [""; 0]);
+        enter("gozaimasu");
+    }
+    assert_eq!(enter("arigatou")[..1], ["ございます"]);
+    let text = app.text();
+    assert!(candidate_window().is_none(), "物理キーボードの候補に出た");
+    let follow = |index| {
+        let mut keyboard = Client::connect().unwrap();
+        let request = Request::Follow(index);
+        keyboard.request(&request, Duration::from_secs(1)).unwrap();
+        assert!(app.code(STAND_IN_CODE.into()));
+    };
+    follow(0);
+    assert_eq!(app.text(), format!("{text}ございます"));
+
+    // カーソルを動かすと候補が消え、代わりのキーが届いても何も入らない
+    assert_eq!(enter("arigatou")[..1], ["ございます"]);
+    let text = app.text();
+    let end = text.encode_utf16().count() as i32;
+    app.choose(0, 0);
+    std::thread::sleep(Duration::from_millis(150));
+    let last = glances.try_iter().last().expect("候補が残っている");
+    assert!(last.screen.following.is_empty(), "{last:?}");
+    follow(0);
+    assert_eq!(app.text(), text);
+    app.choose(end, end);
+    set(false);
+    assert!(app.text().starts_with(before));
+    text
 }
 
 /// 確定した文字の再変換。`before`は今の文章で、終わった後の文章を返す。

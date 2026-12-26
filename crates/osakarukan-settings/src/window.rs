@@ -60,6 +60,7 @@ const MARKS: u16 = 107;
 const TUNE: u16 = 108;
 const UNTUNE: u16 = 109;
 const TUNED: u16 = 110;
+const FOLLOWING: u16 = 111;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -272,7 +273,7 @@ impl Window {
             Ok::<_, windows::core::Error>(())
         };
 
-        label(0, "キー割り当て", (30, 60, 110, 20))?;
+        label(0, "キー割り当て", (30, 54, 110, 20))?;
         let style = WS_TABSTOP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32;
         let list = self.add(
             instance,
@@ -281,44 +282,49 @@ impl Window {
             w!("COMBOBOX"),
             "",
             style,
-            (145, 56, 220, 200),
+            (145, 50, 220, 200),
         )?;
         for (_, name) in STYLES {
             let name = wide(name);
             send(list, CB_ADDSTRING, 0, name.as_ptr() as isize);
         }
-        check(PREDICTION, "予測変換を使う", (30, 98, 540, 24))?;
-        check(CORRECTION, "隣のキーの打ち間違いを補う", (30, 134, 540, 24))?;
+        check(PREDICTION, "予測変換を使う", (30, 84, 540, 24))?;
+        check(CORRECTION, "隣のキーの打ち間違いを補う", (30, 112, 540, 24))?;
         label(
             0,
             "1文字だけ隣のキーを打ったとみて、正しい語も候補に加えます。",
-            (49, 160, 530, 20),
+            (49, 137, 530, 20),
         )?;
-        check(LEARNING, "学習を使う", (30, 194, 540, 24))?;
+        check(LEARNING, "学習を使う", (30, 162, 540, 24))?;
         label(
             0,
             "オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。",
-            (49, 220, 530, 40),
+            (49, 187, 530, 36),
         )?;
         check(
             MARKS,
             "候補のうち、学習した語に印を付ける",
-            (30, 258, 540, 24),
+            (30, 222, 540, 24),
         )?;
         check(
             KEYBOARD,
             "タッチしたときに画面キーボードを出す",
-            (30, 292, 540, 24),
+            (30, 250, 540, 24),
         )?;
         label(
             0,
             "Windowsのタッチ キーボードも出るときは、Windowsの設定で出ないようにしてください。",
-            (49, 318, 530, 40),
+            (49, 275, 530, 36),
+        )?;
+        check(
+            FOLLOWING,
+            "画面キーボードで、確定した後に次の語の候補を出す",
+            (30, 312, 540, 24),
         )?;
         label(
             0,
             "変更は、すぐにすべてのアプリに反映されます。",
-            (30, 358, 540, 20),
+            (30, 350, 540, 20),
         )?;
         button(0, TUNE, "調整ファイル...", (30, 384, 120, 28))?;
         button(0, UNTUNE, "外す", (158, 384, 70, 28))?;
@@ -627,7 +633,9 @@ impl Window {
         }
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
-        for id in [STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD] {
+        for id in [
+            STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD, FOLLOWING,
+        ] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
         let tuning = status.as_ref().and_then(|status| status.tuning);
@@ -647,6 +655,7 @@ impl Window {
                 (LEARNING, preferences.learning),
                 (KEYBOARD, preferences.keyboard),
                 (MARKS, preferences.marks),
+                (FOLLOWING, preferences.following),
             ] {
                 let check = if on { BST_CHECKED } else { BST_UNCHECKED };
                 send(self.control(id), BM_SETCHECK, check.0 as usize, 0);
@@ -664,7 +673,7 @@ impl Window {
             correction: is_on(CORRECTION),
             keyboard: is_on(KEYBOARD),
             marks: is_on(MARKS),
-            following: false,
+            following: is_on(FOLLOWING),
         };
         self.say("");
         let report = self.ask(Manage::Set(preferences));
@@ -823,7 +832,9 @@ impl Window {
     fn command(&self, id: u16, code: u32) {
         match (id, code) {
             (STYLE, CBN_SELCHANGE)
-            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD | MARKS, BN_CLICKED) => self.set(),
+            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD | MARKS | FOLLOWING, BN_CLICKED) => {
+                self.set()
+            }
             (SEARCH, EN_CHANGE) => {
                 self.say("");
                 self.load_learned();

@@ -35,6 +35,8 @@ pub enum Request {
     /// 入力の途中の候補に、打鍵の合間に済ませた変換を加える。
     Suggest,
     /// `Screen::following`の、この位置の語を確定する。
+    ///
+    /// Windowsの画面キーボードからは、次の`STAND_IN`をこの依頼とみなす知らせになる。
     Follow(usize),
     /// 未確定の文字を捨てる。
     Discard,
@@ -49,6 +51,8 @@ pub enum Request {
     },
     /// 文字を入れる欄に移ったか、離れたか。返事はない。
     Focus(bool),
+    /// 移った欄の種類。返事はない。
+    Field(Field),
     /// 次に打つキーが、画面キーボードのものであること。`near`は`Touch`と同じ。
     Near {
         key: String,
@@ -135,7 +139,7 @@ pub struct Preferences {
     /// 候補のうち、学習した語に印を付ける。
     #[serde(default)]
     pub marks: bool,
-    /// 確定した後に、次に来そうな語を出す。Android版だけの設定。
+    /// 確定した後に、次に来そうな語を画面キーボードに出す。
     #[serde(default)]
     pub following: bool,
 }
@@ -203,6 +207,18 @@ pub struct Reply {
     pub again: Option<Again>,
 }
 
+/// 入力欄の種類。画面キーボードの並びを合わせる。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Field {
+    #[default]
+    Plain,
+    Number,
+    Search,
+    Url,
+    /// 日本語を入力できない欄。
+    Password,
+}
+
 /// 画面キーボードに伝えるもの。
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Glance {
@@ -210,6 +226,9 @@ pub struct Glance {
     pub enabled: bool,
     /// 文字を入れる欄にいるか。
     pub focused: bool,
+    /// 今の欄の種類と、欄を移るたびに変わる番号。
+    #[serde(default)]
+    pub field: (u64, Field),
     /// 今の入力先に出ているもの。
     pub screen: Screen,
 }

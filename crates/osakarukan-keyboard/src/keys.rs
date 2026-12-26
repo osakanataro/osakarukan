@@ -6,6 +6,8 @@ pub const SYMBOLS: &str = "@symbols";
 pub const MORE: &str = "@more";
 /// 日本語入力のオンとオフ。
 pub const MODE: &str = "@mode";
+/// 次に来そうな語を選ぶ。後ろに、何番目かを付ける。
+pub const FOLLOW: &str = "@follow";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoftKey {
@@ -68,8 +70,12 @@ pub struct Look {
     pub page: &'static str,
     pub shift: Shift,
     pub is_on: bool,
+    /// 日本語を入力できる欄か。
+    pub is_allowed: bool,
     /// 未確定の文字がある。
     pub is_composing: bool,
+    /// 未確定の文字がないときの、Enterキーの表示。
+    pub enter: &'static str,
 }
 
 impl Default for Look {
@@ -78,7 +84,9 @@ impl Default for Look {
             page: LETTERS,
             shift: Shift::Off,
             is_on: false,
+            is_allowed: true,
             is_composing: false,
+            enter: "改行",
         }
     }
 }
@@ -159,6 +167,6 @@ fn bottom(look: &Look) -> Vec<SoftKey> {
         },
         SoftKey::new("Left", "◀", 0.9),
         SoftKey::new("Right", "▶", 0.9),
-        SoftKey::new("Enter", either(look.is_composing, "確定", "改行"), 1.5),
+        SoftKey::new("Enter", either(look.is_composing, "確定", look.enter), 1.5),
     ]
 }

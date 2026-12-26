@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::TEST_NAME;
-use osakarukan_ipc::{Glance, STAND_IN, Screen};
+use osakarukan_ipc::{Field, Glance, STAND_IN, Screen};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
 use crate::board::{Area, Board, Size, Typed};
-use crate::keys::{Look, MODE, SHIFT, Shift, character};
+use crate::keys::{FOLLOW, LETTERS, Look, MODE, SHIFT, SYMBOLS, Shift, character};
 use crate::link::{self, Link};
 use crate::paint::{Canvas, Colors, text_width};
 use crate::send;
@@ -86,6 +86,8 @@ struct State {
     closing: Option<u32>,
     enabled: bool,
     focused: bool,
+    /// 並びを合わせた欄の番号。
+    field: u64,
     /// 変換プロセスがなくなった時刻。
     lonely: Option<Instant>,
     is_shown: bool,
@@ -214,6 +216,7 @@ impl State {
             closing: None,
             enabled: is_waiting,
             focused: false,
+            field: 0,
             lonely: None,
             is_shown: false,
             is_automatic: false,
@@ -252,12 +255,22 @@ impl State {
         }
     }
 
+    /// 帯に出すもの。候補か、何も入力していないときの、次に来そうな語。
+    fn texts(&self) -> Vec<String> {
+        if self.screen.candidates.is_empty() {
+            return self.screen.following.clone();
+        }
+        (0..self.screen.candidates.len())
+            .map(|index| self.item_text(index))
+            .collect()
+    }
+
     /// 候補を並べ直し、選んでいるものが見えるように送る。
     fn arrange_items(&mut self) {
         let mut left = self.bar().left;
         self.items.clear();
-        for index in 0..self.screen.candidates.len() {
-            let width = text_width(&self.item_text(index), 18.0 * self.scale) + 24.0 * self.scale;
+        for text in self.texts() {
+            let width = text_width(&text, 18.0 * self.scale) + 24.0 * self.scale;
             self.items.push(Area {
                 left,
                 top: 0.0,
@@ -301,11 +314,28 @@ impl State {
         self.typed = None;
         self.focused = glance.focused;
         self.screen = glance.screen;
-        let look = Look {
-            is_on: self.screen.on,
+        let (number, field) = glance.field;
+        let is_allowed = field != Field::Password;
+        let mut look = Look {
+            is_on: self.screen.on && is_allowed,
+            is_allowed,
             is_composing: !self.screen.parts.is_empty(),
+            enter: match field {
+                Field::Search => "検索",
+                Field::Url => "移動",
+                _ => "改行",
+            },
             ..self.board.look().clone()
         };
+        if self.field != number {
+            self.field = number;
+            look.shift = Shift::Off;
+            look.page = if field == Field::Number {
+                SYMBOLS
+            } else {
+                LETTERS
+            };
+        }
         self.board.set_look(look);
         self.arrange_items();
     }
@@ -324,6 +354,9 @@ impl State {
             name: name.into(),
             near: Vec::new(),
         };
+        if self.screen.candidates.is_empty() {
+            return vec![key(&format!("{FOLLOW}{index}"))];
+        }
         let number = key(&(index + 1).to_string());
         match self.screen.selected {
             Some(_) => vec![number],
@@ -407,7 +440,7 @@ impl State {
         };
         canvas.plate(strip, colors.strip, 0.0, None);
         canvas.clip(Some(self.bar()));
-        for (index, area) in self.items.iter().enumerate() {
+        for (index, (area, text)) in self.items.iter().zip(self.texts()).enumerate() {
             let area = Area {
                 left: area.left - self.scroll,
                 right: area.right - self.scroll,
@@ -416,7 +449,7 @@ impl State {
             if self.screen.selected == Some(index) {
                 canvas.plate(area, colors.selected, 0.0, None);
             }
-            canvas.text(&self.item_text(index), area, colors.text, 18.0 * scale);
+            canvas.text(&text, area, colors.text, 18.0 * scale);
         }
         canvas.clip(None);
         canvas.text("✕", self.close(), colors.note, 16.0 * scale);
@@ -435,7 +468,12 @@ impl State {
             canvas.plate(cell.area, color, 6.0 * scale, None);
             let is_sign = [SHIFT, "Backspace"].contains(&cell.key.name.as_str());
             let size = if is_plain || is_sign { 22.0 } else { 16.0 };
-            canvas.text(&cell.key.label, cell.area, colors.text, size * scale);
+            let text = if self.board.is_enabled(&cell.key) {
+                colors.text
+            } else {
+                colors.line
+            };
+            canvas.text(&cell.key.label, cell.area, text, size * scale);
         }
         for (key, area, is_chosen) in self.board.choices() {
             let color = if is_chosen {
@@ -595,6 +633,12 @@ impl App {
         for key in typed {
             if key.name == MODE {
                 send::press(if is_on { "ImeOff" } else { "ImeOn" });
+                continue;
+            }
+            if let Some(index) = key.name.strip_prefix(FOLLOW) {
+                if index.parse().is_ok_and(|index| state.link.follow(index)) {
+                    send::press(STAND_IN);
+                }
                 continue;
             }
             // 未確定の文字の途中にも入るように、必ずIMEに届くキーで送る

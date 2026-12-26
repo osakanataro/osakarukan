@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::keys::{LETTERS, Look, MORE, SHIFT, SYMBOLS, Shift, SoftKey, rows};
+use crate::keys::{LETTERS, Look, MODE, MORE, SHIFT, SYMBOLS, Shift, SoftKey, rows};
 
 pub const REPEAT_AFTER: Duration = Duration::from_millis(400);
 const REPEAT: Duration = Duration::from_millis(50);
@@ -15,6 +15,8 @@ const KEYS_IN_ROW: f32 = 10.0;
 /// 押し間違いの費用。変換エンジンの辞書と同じ尺度。ばらつきは、キーの幅の0.35倍とみなす。
 const PER_DISTANCE: f32 = 2040.0;
 const MAX_COST: f32 = 3000.0;
+/// 端で、触れた位置を外側へずらす幅。キーの幅に対する割合。中央に近いほど小さくする。
+const OUTWARD: f32 = 0.2;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Area {
@@ -168,6 +170,24 @@ impl Board {
         }
     }
 
+    /// 触れた場所のキー。文字のキーどうしの境目だけは、`aimed_x`で決める。
+    fn touched(&self, at: (f32, f32)) -> Option<usize> {
+        let is_letter = |cell: &usize| self.cells[*cell].key.correctable().is_some();
+        let touched = self.find(at)?;
+        if !is_letter(&touched) {
+            return Some(touched);
+        }
+        let aimed = self.find((self.aimed_x(at.0), at.1));
+        aimed.filter(is_letter).or(Some(touched))
+    }
+
+    /// 押すつもりだった横の位置。指は端まで届ききらず、中央寄りに触れやすいので、外側へずらす。
+    fn aimed_x(&self, x: f32) -> f32 {
+        let width = self.size.width;
+        let from_center = (x - self.size.left) * 2.0 / width - 1.0;
+        x + from_center * OUTWARD * width / KEYS_IN_ROW
+    }
+
     fn find(&self, (x, y): (f32, f32)) -> Option<usize> {
         let last = self.cells.last()?.row;
         let row = ((y - self.size.strip) / self.size.row).max(0.0) as usize;
@@ -181,11 +201,17 @@ impl Board {
     pub fn down(&mut self, at: (f32, f32), pointer: u32, now: Instant) -> Option<Typed> {
         let typed = self.finish(now);
         self.at = at;
-        self.begin(self.find(at), pointer, now);
+        self.begin(self.touched(at), pointer, now);
         typed
     }
 
+    /// 日本語を入力できない欄では、入力の切り替えだけ押せない。
+    pub fn is_enabled(&self, key: &SoftKey) -> bool {
+        self.look.is_allowed || key.name != MODE
+    }
+
     fn begin(&mut self, cell: Option<usize>, pointer: u32, now: Instant) {
+        let cell = cell.filter(|cell| self.is_enabled(&self.cells[*cell].key));
         self.active = cell.map(|cell| {
             let key = &self.cells[cell].key;
             let has_timer = key.repeats() || !key.choices.is_empty();
@@ -208,8 +234,9 @@ impl Board {
             self.choose();
             return;
         }
-        let next = self.find(at);
-        if next != Some(active.cell) && !active.has_repeated {
+        let next = self.touched(at);
+        let can_move = next.is_some_and(|next| self.is_enabled(&self.cells[next].key));
+        if next != Some(active.cell) && can_move && !active.has_repeated {
             self.release();
             self.begin(next, pointer, now);
         }
@@ -284,9 +311,10 @@ impl Board {
         if self.cells[pressed].key.correctable().is_none() {
             return Vec::new();
         }
+        let aimed = self.aimed_x(self.at.0);
         let distance = |cell: &Cell| {
             let (x, y) = cell.area.center();
-            let x = (self.at.0 - x) / (self.size.width / KEYS_IN_ROW);
+            let x = (aimed - x) / (self.size.width / KEYS_IN_ROW);
             let y = (self.at.1 - y) / self.size.row;
             x * x + y * y
         };
@@ -548,6 +576,41 @@ mod tests {
         assert!(cost(&left, 'y').is_none_or(|cost| cost > 2500), "{left:?}");
         let middle = near(0.0);
         assert!(cost(&middle, 'r').unwrap() > 1500, "{middle:?}");
+    }
+
+    #[test]
+    fn a_password_field_does_not_switch_to_japanese() {
+        let mut hand = Hand::new(false);
+        assert_eq!(hand.tap("A"), MODE);
+        hand.board.set_look(Look {
+            is_allowed: false,
+            enter: "検索",
+            ..Look::default()
+        });
+        assert_eq!((hand.tap("A"), hand.tap("q")), ("".into(), "q".into()));
+        assert_eq!(hand.tap("検索"), "Enter");
+    }
+
+    #[test]
+    fn letters_near_the_edge_reach_toward_the_center() {
+        let mut hand = Hand::new(true);
+        // 左の端は100、キーの幅は100
+        let mut tap = |x: f32, row: f32| {
+            let at = (x, 40.0 + 60.0 * row + 30.0);
+            hand.board.down(at, 1, hand.now);
+            let typed = hand.board.up(at, 1, hand.now);
+            hand.now += Duration::from_secs(1);
+            typed.map(|typed| typed.name).unwrap_or_default()
+        };
+        // 「s」の側に少し入っても「a」、「o」の側に少し入っても「p」
+        assert_eq!((tap(210.0, 1.0), tap(220.0, 1.0)), ("a".into(), "s".into()));
+        assert_eq!((tap(990.0, 0.0), tap(980.0, 0.0)), ("p".into(), "o".into()));
+        // 真ん中では変わらない
+        assert_eq!((tap(598.0, 0.0), tap(602.0, 0.0)), ("t".into(), "y".into()));
+        // 文字でないキーの範囲は、狭くも広くもならない
+        assert_eq!((tap(248.0, 2.0), tap(252.0, 2.0)), ("".into(), "Z".into()));
+        assert_eq!(tap(948.0, 2.0), "m");
+        assert_eq!(tap(952.0, 2.0), "Backspace");
     }
 
     #[test]

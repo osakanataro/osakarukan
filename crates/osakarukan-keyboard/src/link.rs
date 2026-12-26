@@ -36,18 +36,26 @@ pub struct Link {
 impl Link {
     /// 次に打つキーについて伝える。伝えられなければ`false`。それでもキーは打てる。
     pub fn near(&mut self, key: &str, near: Vec<(char, u32)>) -> bool {
+        self.tell(&Request::Near {
+            key: key.into(),
+            near,
+        })
+    }
+
+    /// 次に打つ`STAND_IN`で、次に来そうな語を選ぶことを伝える。
+    pub fn follow(&mut self, index: usize) -> bool {
+        self.tell(&Request::Follow(index))
+    }
+
+    fn tell(&mut self, request: &Request) -> bool {
         const TIMEOUT: Duration = Duration::from_millis(100);
         if self.client.is_none() && self.failed.is_none_or(|time| time.elapsed() > RETRY) {
             self.client = Client::connect().ok();
         }
-        let request = Request::Near {
-            key: key.into(),
-            near,
-        };
         let told = self
             .client
             .as_mut()
-            .is_some_and(|client| client.request(&request, TIMEOUT).is_ok());
+            .is_some_and(|client| client.request(request, TIMEOUT).is_ok());
         if !told {
             self.client = None;
             self.failed = Some(Instant::now());

@@ -13,7 +13,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, TEST_NAME};
-use osakarukan_ipc::{Manage, Preferences, Reply, Request};
+use osakarukan_ipc::{Field, Manage, Preferences, Reply, Request, STAND_IN};
 use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
@@ -223,7 +223,11 @@ fn types_by_touch() {
         InitializeTouchInjection(1, TOUCH_FEEDBACK_NONE).unwrap();
     }
     let data = tempfile::tempdir().unwrap();
-    std::fs::write(data.path().join("settings.txt"), "keyboard=on\n").unwrap();
+    std::fs::write(
+        data.path().join("settings.txt"),
+        "learning=on\nkeyboard=on\n",
+    )
+    .unwrap();
     let server = Command::new(variable("OSAKARUKAN_BUILD").join("osakarukan-server.exe"))
         .arg("--model")
         .arg(variable("OSAKARUKAN_MODEL"))
@@ -306,6 +310,21 @@ fn types_by_touch() {
     keyboard.tap(3, 0.6);
     shoot(main, "keyboard-off.bmp");
 
+    // 数字の欄では、数字の並びから始まる
+    client.request(&Request::Discard, TIMEOUT).unwrap();
+    let mut enter = |field| {
+        client.tell(&Request::Field(field), TIMEOUT).unwrap();
+        pass(Duration::from_millis(150));
+    };
+
+    enter(Field::Number);
+    keyboard.tap(0, 0.5);
+    expect("qW1");
+    keyboard.tap(2, 9.3);
+    expect("qW");
+    enter(Field::Search);
+    shoot(main, "keyboard-search.bmp");
+
     // 日本語入力がオンのとき
     press(&mut client, "ImeOn");
     pass(Duration::from_millis(100));
@@ -331,6 +350,23 @@ fn types_by_touch() {
         press(&mut client, key);
     }
     shoot(main, "keyboard-candidates.bmp");
+    // 確定した直後は、よく続けて使う語を選べる
+    press(&mut client, "Enter");
+    for word in ["arigatou", "gozaimasu"]
+        .repeat(2)
+        .into_iter()
+        .chain(["arigatou"])
+    {
+        for key in word.chars() {
+            press(&mut client, &key.to_string());
+        }
+        press(&mut client, "Enter");
+    }
+    shoot(main, "keyboard-following.bmp");
+    keyboard.strip(keyboard.left + 20.0);
+    pass(Duration::from_millis(100));
+    let reply = press(&mut client, STAND_IN);
+    assert_eq!(reply.commit, "ございます");
     assert!(focused(), "画面キーボードがフォーカスを奪った");
 
     // 閉じると同じ欄では出ず、右端のボタンで出せる

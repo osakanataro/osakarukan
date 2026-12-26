@@ -11,9 +11,9 @@ use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Store, answer, screen};
 use osakarukan_ipc::pipe::{For, Listener, is_trusted};
-use osakarukan_ipc::{Answer, Glance, Manage, Reply, Request, read, write};
+use osakarukan_ipc::{Answer, Field, Glance, Manage, Reply, Request, read, write};
 
-use crate::watch::{Hint, Watchers, start_keyboard};
+use crate::watch::{Hint, Touched, Watchers, start_keyboard};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -66,6 +66,7 @@ enum Event {
     Request(u64, Request, Sender<Reply>),
     Manage(Manage, Sender<Answer>),
     Focus(u64, bool),
+    Field(u64, Field),
     Near(Hint),
     Watch(Sender<Glance>),
     Closed(u64),
@@ -109,6 +110,12 @@ fn serve(mut listener: Listener, events: &Sender<Event>) {
 fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
     let (reply, replies) = channel();
     let (answer, answers) = channel();
+    let hint = |touched, pipe: &mut File| -> Result<()> {
+        let since = Instant::now();
+        events.send(Event::Near(Hint { touched, since }))?;
+        // この後に打つキーより先に届いたことだけを伝える
+        Ok(write(pipe, &Reply::default())?)
+    };
     loop {
         let request = match read(&mut pipe)? {
             // 権限を絞ったアプリには、学習の一覧などを渡さない
@@ -123,17 +130,19 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
                 events.send(Event::Focus(id, focused))?;
                 continue;
             }
-            Request::Near { .. } | Request::Watch if !is_trusted(&pipe) => {
+            Request::Near { .. } | Request::Follow(_) | Request::Watch if !is_trusted(&pipe) => {
                 bail!("許可していない依頼です")
             }
+            Request::Field(field) => {
+                events.send(Event::Field(id, field))?;
+                continue;
+            }
             Request::Near { key, near } => {
-                events.send(Event::Near(Hint {
-                    key,
-                    near,
-                    since: Instant::now(),
-                }))?;
-                // この後に打つキーより先に届いたことだけを伝える
-                write(&mut pipe, &Reply::default())?;
+                hint(Touched::Key { key, near }, &mut pipe)?;
+                continue;
+            }
+            Request::Follow(index) => {
+                hint(Touched::Following(index), &mut pipe)?;
                 continue;
             }
             Request::Watch => {
@@ -152,11 +161,17 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
     }
 }
 
+/// 次の語の候補は画面キーボードにしか出ないので、使わない間は、語のつながりを記録しない。
+fn limit_following(engine: &mut Engine, store: &Store) {
+    engine.set_following_enabled(store.keyboard() && store.following());
+}
+
 /// すべてのアプリの依頼を、1つのエンジンで順に処理する。
 fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> Result<()> {
     let mut inputs: HashMap<u64, Input> = HashMap::new();
     let mut watchers = Watchers::new(store.keyboard());
     let mut hint: Option<Hint> = None;
+    limit_following(engine, store);
     if store.keyboard() {
         start_keyboard();
     }
@@ -191,6 +206,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
             Ok(Event::Manage(request, answer)) => {
                 let had_keyboard = store.keyboard();
                 let _ = answer.send(store.answer(engine, &mut inputs, request));
+                limit_following(engine, store);
                 watchers.enable(store.keyboard());
                 if store.keyboard() && !had_keyboard {
                     start_keyboard();
@@ -203,6 +219,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     .unwrap_or_default();
                 watchers.focus(id, focused, screen);
             }
+            Ok(Event::Field(id, field)) => watchers.field(id, field),
             Ok(Event::Near(next)) => hint = Some(next),
             Ok(Event::Watch(glance)) => watchers.add(glance),
             Ok(Event::Closed(id)) => {

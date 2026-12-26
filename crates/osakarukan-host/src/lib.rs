@@ -61,7 +61,11 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: 
             }
         }
         // 変換プロセスと`Store::answer`で扱う
-        Request::Manage(_) | Request::Focus(_) | Request::Near { .. } | Request::Watch => {}
+        Request::Manage(_)
+        | Request::Focus(_)
+        | Request::Field(_)
+        | Request::Near { .. }
+        | Request::Watch => {}
     }
     reply.screen = screen(input, marks);
     reply

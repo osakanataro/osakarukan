@@ -12,10 +12,11 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCategoryMgr,
     ITfCompartmentMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
     ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
-    ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource,
-    ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
-    ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TS_SS_NOHIDDENTEXT, TS_SS_TRANSITORY,
+    ITfDocumentMgr, ITfEditRecord, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
+    ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl,
+    ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TS_SS_NOHIDDENTEXT,
+    TS_SS_TRANSITORY,
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -43,6 +44,7 @@ struct Active {
     ITfCompositionSink,
     ITfDisplayAttributeProvider,
     ITfThreadMgrEventSink,
+    ITfTextEditSink,
     Agile = false
 )]
 pub struct TextService(Local<State>);
@@ -55,6 +57,13 @@ impl Deref for TextService {
     }
 }
 
+/// 文章が変わったとの知らせを受けている欄。
+struct Watched {
+    context: ITfContext,
+    source: ITfSource,
+    cookie: u32,
+}
+
 /// TSFを呼ぶと、その中から別のメソッドが呼ばれることがある。
 /// `RefCell`を借りたままTSFを呼ばないこと。
 pub struct State {
@@ -65,6 +74,9 @@ pub struct State {
     late: Late,
     /// 日本語入力がオンか。変換プロセスの状態の写し。
     on: Cell<bool>,
+    /// 最後に確定した文字。カーソルがその直後を離れたら空にする。
+    last: RefCell<String>,
+    watched: RefCell<Option<Watched>>,
     _alive: Alive,
 }
 
@@ -77,6 +89,8 @@ impl TextService {
             window: Rc::new(Window::new()),
             late: Late::default(),
             on: Cell::new(false),
+            last: RefCell::default(),
+            watched: RefCell::default(),
             _alive: Alive::new(),
         }))
     }
@@ -89,24 +103,6 @@ impl State {
 
     fn ask(&self, request: &Request) -> Option<Reply> {
         self.connection.borrow_mut().request(request)
-    }
-
-    /// 文字を入れる欄にいるかを、画面キーボードのために知らせる。
-    ///
-    /// 古い仕組みのアプリでは、ボタンなどでも欄があるように見えるので、欄にいないとする。
-    /// その欄は、画面キーボードがカーソルの有無で見分ける。
-    fn tell_focus(&self, document: Option<&ITfDocumentMgr>) {
-        let is_field = document.is_some_and(|document| unsafe {
-            let Ok(context) = document.GetTop() else {
-                return false;
-            };
-            // Chromiumの欄も「一時的」とするが、隠れた文字がないことも示す
-            let is_old = context.GetStatus().is_ok_and(|status| {
-                status.dwStaticFlags & (TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT) == TS_SS_TRANSITORY
-            });
-            !is_old && !is_disabled(&context)
-        });
-        self.connection.borrow_mut().tell_focus(is_field);
     }
 
     /// このアプリの、この位置で日本語を入力してよいか。記録してよいかも、ここで調べる。
@@ -143,7 +139,19 @@ impl State {
         };
         // 変換プロセスが始め直されていれば、状態がずれている
         let _ = self.show_state(&self.active()?, reply.screen.on);
+        if !reply.consumed {
+            // アプリに渡るキーのことは、変換プロセスも知っている
+            self.last.take();
+        }
         Ok(reply.consumed.into())
+    }
+
+    fn unwatch(&self) {
+        self.last.take();
+        let watched = self.watched.borrow_mut().take();
+        if let Some(watched) = watched {
+            let _ = unsafe { watched.source.UnadviseSink(watched.cookie) };
+        }
     }
 
     /// アプリの文字を調べて、再変換を頼む。
@@ -187,6 +195,14 @@ impl State {
     }
 }
 
+/// 古い仕組みのアプリの欄か。未確定の文字のほかは、文章を調べられない。
+fn is_old(context: &ITfContext) -> bool {
+    // Chromiumの欄も「一時的」とするが、隠れた文字がないことも示す
+    let mask = TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT;
+    let status = unsafe { context.GetStatus() };
+    status.is_ok_and(|status| status.dwStaticFlags & mask == TS_SS_TRANSITORY)
+}
+
 /// アプリが、ここでは文字を入れられないとしているか。
 fn is_disabled(context: &ITfContext) -> bool {
     let is_set = |id| -> Result<bool> {
@@ -203,6 +219,22 @@ fn is_disabled(context: &ITfContext) -> bool {
 }
 
 impl TextService_Impl {
+    /// 文字を入れる欄にいるかと、その種類を、画面キーボードのために知らせる。
+    ///
+    /// 古い仕組みのアプリでは、ボタンなどでも欄があるように見えるので、欄にいないとする。
+    /// その欄は、画面キーボードがカーソルの有無で見分ける。
+    fn tell_focus(&self, document: Option<&ITfDocumentMgr>) {
+        let context = document.and_then(|document| unsafe { document.GetTop() }.ok());
+        let field = context.filter(|context| !is_old(context) && !is_disabled(context));
+        self.connection.borrow_mut().tell_focus(field.is_some());
+        if let (Some(context), Ok(active)) = (field, self.active()) {
+            let service = self.to_object();
+            edit::describe(&context, active.client, move |field| {
+                service.connection.borrow_mut().tell_field(field);
+            });
+        }
+    }
+
     fn press(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
         // 確認をせずに送ってくるアプリもあるので、ここでも確かめる
         if !self.test(context, key)?.as_bool() {
@@ -245,6 +277,9 @@ impl TextService_Impl {
             self.ask(&Request::Discard);
             return shown;
         }
+        if !reply.commit.is_empty() {
+            self.watch(context, &reply.commit);
+        }
         if reply.screen.is_typing() && self.connection.borrow_mut().ask_later(&Request::Suggest) {
             // 予測だけを先に出すと、変換を加えたときに並びがずれる。届くまでは前の候補を残す
             let service = self.to_object();
@@ -255,6 +290,31 @@ impl TextService_Impl {
             self.show_candidates(context, active, &reply)?;
         }
         shown
+    }
+
+    /// 確定した文字の直後からカーソルが離れたら、前後の語をつなげないように、知らせを受ける。
+    fn watch(&self, context: &ITfContext, commit: &str) {
+        let is_same = {
+            let watched = self.watched.borrow();
+            watched.as_ref().is_some_and(|w| w.context == *context)
+        };
+        if !is_same {
+            self.unwatch();
+            if is_old(context) {
+                return;
+            }
+            let sink: ITfTextEditSink = self.to_interface();
+            let watched = context.cast::<ITfSource>().and_then(|source| {
+                let cookie = unsafe { source.AdviseSink(&ITfTextEditSink::IID, &sink)? };
+                Ok(Watched {
+                    context: context.clone(),
+                    source,
+                    cookie,
+                })
+            });
+            *self.watched.borrow_mut() = watched.ok();
+        }
+        self.last.replace(commit.into());
     }
 
     fn show_candidates(
@@ -326,6 +386,7 @@ impl TextService_Impl {
 
     fn deactivate(&self) {
         self.end_composition();
+        self.unwatch();
         self.window.close();
         self.on.set(false);
         *self.connection.borrow_mut() = Connection::default();
@@ -425,6 +486,33 @@ impl ITfCompositionSink_Impl for TextService_Impl {
     }
 }
 
+impl ITfTextEditSink_Impl for TextService_Impl {
+    /// 文章かカーソルの位置が変わった。
+    fn OnEndEdit(
+        &self,
+        context: Ref<ITfContext>,
+        cookie: u32,
+        _: Ref<ITfEditRecord>,
+    ) -> Result<()> {
+        guard(|| {
+            let last = self.last.borrow().clone();
+            if last.is_empty() || self.composition.borrow().is_some() {
+                return Ok(());
+            }
+            let (context, client) = (context.ok()?, self.active()?.client);
+            // 自分で入れた文字の知らせ
+            if unsafe { context.InWriteSession(client) }.is_ok_and(|is| is.as_bool()) {
+                return Ok(());
+            }
+            if edit::is_after(context, cookie, &last) == Some(false) {
+                self.last.take();
+                self.ask(&Request::Discard);
+            }
+            Ok(())
+        })
+    }
+}
+
 impl ITfDisplayAttributeProvider_Impl for TextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
         Ok(attribute::all())
@@ -447,9 +535,11 @@ impl ITfThreadMgrEventSink_Impl for TextService_Impl {
     fn OnSetFocus(&self, next: Ref<ITfDocumentMgr>, _: Ref<ITfDocumentMgr>) -> Result<()> {
         guard(|| {
             // 移った先の欄に、前の欄の未確定の文字を持ち込まない
-            if self.end_composition() {
+            let had_last = !self.last.borrow().is_empty();
+            if self.end_composition() || had_last {
                 self.ask(&Request::Discard);
             }
+            self.unwatch();
             self.tell_focus(next.as_ref());
             Ok(())
         })

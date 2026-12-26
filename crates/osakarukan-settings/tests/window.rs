@@ -362,8 +362,10 @@ fn settings_can_be_changed_from_the_window() {
     screen.click(103);
     screen.click(105);
     screen.click(107);
+    assert_eq!(screen.send(111, BM_GETCHECK, 0), 1);
+    screen.click(111);
     let now = status(&mut client).preferences;
-    assert!(!now.prediction && !now.learning && now.correction && now.marks);
+    assert!(!now.prediction && !now.learning && now.correction && now.marks && !now.following);
     // 画面キーボードは、オンにすると動き出し、オフにすると終わる
     assert_eq!(screen.send(106, BM_GETCHECK, 0), 0);
     let class = std::env::var(TEST_NAME).unwrap();

@@ -65,6 +65,11 @@ impl Store {
         self.settings.keyboard
     }
 
+    /// 確定した後に、次に来そうな語を出すか。
+    pub fn following(&self) -> bool {
+        self.settings.following
+    }
+
     /// 候補のうち、学習した語に印を付けるか。
     pub fn marks(&self) -> bool {
         self.settings.marks

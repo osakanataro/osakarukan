@@ -11,12 +11,14 @@ use windows::Win32::System::Variant::{
     VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4, VT_UNKNOWN, VariantClear,
 };
 use windows::Win32::UI::TextServices::{
-    GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD,
-    IS_PRIVATE, ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition,
-    ITfEditSession, ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope,
-    TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS,
-    TF_DEFAULT_SELECTION, TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC,
-    TF_IAS_QUERYONLY, TF_SELECTION, TF_SELECTIONSTYLE,
+    GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_DATE_FULLDATE, IS_DIGITS, IS_NUMBER,
+    IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, IS_PRIVATE, IS_SEARCH,
+    IS_TELEPHONE_FULLTELEPHONENUMBER, IS_TELEPHONE_LOCALNUMBER, IS_TIME_FULLTIME, IS_URL,
+    ITfComposition, ITfCompositionSink, ITfContext, ITfContextComposition, ITfEditSession,
+    ITfEditSession_Impl, ITfInputScope, ITfInsertAtSelection, ITfRange, InputScope, TF_AE_NONE,
+    TF_ANCHOR_END, TF_ANCHOR_START, TF_CONTEXT_EDIT_CONTEXT_FLAGS, TF_DEFAULT_SELECTION,
+    TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
+    TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::core::{Interface, Result, implement};
@@ -354,6 +356,21 @@ pub fn surroundings(context: &ITfContext, client: u32) -> Option<(String, String
     found.take()
 }
 
+/// 文章が変わったとの知らせの中で、カーソルが`text`の直後にあるか。調べられなければ`None`。
+pub fn is_after(context: &ITfContext, cookie: u32, text: &str) -> Option<bool> {
+    let range = selection(context, cookie).ok()?;
+    if !unsafe { range.IsEmpty(cookie) }.ok()?.as_bool() {
+        return Some(false);
+    }
+    let length = text.encode_utf16().count();
+    if length > MAX_TEXT {
+        return None;
+    }
+    let mut moved = 0;
+    unsafe { range.ShiftStart(cookie, -(length as i32), &mut moved, std::ptr::null()) }.ok()?;
+    Some(read(&range, cookie).ok()?.as_deref() == Some(text))
+}
+
 /// 整数のVARIANT。
 pub fn number(value: i32) -> VARIANT {
     VARIANT {
@@ -410,6 +427,44 @@ pub fn field(context: &ITfContext, client: u32) -> Option<Field> {
     };
     let _ = request(context, client, TF_ES_SYNC | TF_ES_READ, Box::new(work));
     found.get()
+}
+
+/// 移ってきた欄の種類を調べて`tell`に伝える。アプリの準備ができてから調べる。
+pub fn describe(context: &ITfContext, client: u32, tell: impl Fn(osakarukan_ipc::Field) + 'static) {
+    use osakarukan_ipc::Field;
+    let target = context.clone();
+    let work = move |cookie| {
+        let scopes = scopes(&target, cookie).unwrap_or_default();
+        let has = |list: &[InputScope]| list.iter().any(|scope| scopes.contains(scope));
+        tell(
+            if has(&[IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN]) {
+                Field::Password
+            } else if has(&[
+                IS_NUMBER,
+                IS_DIGITS,
+                IS_TELEPHONE_FULLTELEPHONENUMBER,
+                IS_TELEPHONE_LOCALNUMBER,
+                IS_DATE_FULLDATE,
+                IS_TIME_FULLTIME,
+            ]) {
+                Field::Number
+            } else if has(&[IS_SEARCH]) {
+                Field::Search
+            } else if has(&[IS_URL]) {
+                Field::Url
+            } else {
+                Field::Plain
+            },
+        );
+        Ok(())
+    };
+    // 調べられない欄では、画面キーボードの並びを変えない
+    let _ = request(
+        context,
+        client,
+        TF_ES_ASYNCDONTCARE | TF_ES_READ,
+        Box::new(work),
+    );
 }
 
 fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {

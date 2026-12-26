@@ -20,12 +20,9 @@ pub struct Settings {
     pub keyboard: bool,
     /// 候補のうち、学習した語に印を付ける。
     pub marks: bool,
-    /// 確定した後に、次に来そうな語を出す。Android版だけで使う。
+    /// 確定した後に、次に来そうな語を画面キーボードに出す。
     pub following: bool,
 }
-
-/// Windows版にはまだないので、つながりを記録しないようにオフにする。
-const FOLLOWING: bool = cfg!(target_os = "android");
 
 impl Default for Settings {
     fn default() -> Self {
@@ -36,7 +33,7 @@ impl Default for Settings {
             correction: false,
             keyboard: false,
             marks: false,
-            following: FOLLOWING,
+            following: true,
         }
     }
 }
@@ -70,7 +67,7 @@ impl Settings {
             correction: find("correction") == Some("on"),
             keyboard: find("keyboard") == Some("on"),
             marks: find("marks") == Some("on"),
-            following: find("following").map_or(FOLLOWING, |value| value == "on"),
+            following: find("following") != Some("off"),
         }
     }
 

@@ -30,6 +30,7 @@ unsafe impl Sync for Inner {}
     ITfCompartmentMgr,
     ITfContextComposition,
     ITfInsertAtSelection,
+    ITfSource,
     Agile = false
 )]
 pub struct Field(Inner);
@@ -121,6 +122,15 @@ impl ITfContext_Impl for Field_Impl {
     }
     fn CreateRangeBackup(&self, _: u32, _: Ref<ITfRange>) -> Result<ITfRangeBackup> {
         Err(E_NOTIMPL.into())
+    }
+}
+
+impl ITfSource_Impl for Field_Impl {
+    fn AdviseSink(&self, id: *const GUID, sink: Ref<IUnknown>) -> Result<u32> {
+        unsafe { self.real::<ITfSource>()?.AdviseSink(id, sink.ok()?) }
+    }
+    fn UnadviseSink(&self, cookie: u32) -> Result<()> {
+        unsafe { self.real::<ITfSource>()?.UnadviseSink(cookie) }
     }
 }
 

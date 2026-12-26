@@ -5,12 +5,21 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use osakarukan_ipc::{Glance, Request, STAND_IN, Screen};
+use osakarukan_ipc::{Field, Glance, Request, STAND_IN, Screen};
 
-/// 画面キーボードで触れたキー。同じキーが、この後すぐにDLLから届く。
+/// 画面キーボードで触れたもの。
+pub enum Touched {
+    Key {
+        key: String,
+        near: Vec<(char, u32)>,
+    },
+    /// 次に来そうな語の、何番目か。
+    Following(usize),
+}
+
+/// 画面キーボードからの知らせ。同じキーか代わりのキーが、この後すぐにDLLから届く。
 pub struct Hint {
-    pub key: String,
-    pub near: Vec<(char, u32)>,
+    pub touched: Touched,
     pub since: Instant,
 }
 
@@ -18,19 +27,24 @@ impl Hint {
     /// DLLから届いたキーに、触れた場所の近くのキーを添える。代わりのキーは、元の文字に戻す。
     pub fn apply(hint: &mut Option<Self>, request: Request) -> Request {
         const FRESH: Duration = Duration::from_secs(1);
-        let fits = |hint: &Self, key: &str| {
-            (hint.key == key || key == STAND_IN) && hint.since.elapsed() < FRESH
+        let fits = |hint: &Self, sent: &str| {
+            let is_same = matches!(&hint.touched, Touched::Key { key, .. } if key == sent);
+            (is_same || sent == STAND_IN) && hint.since.elapsed() < FRESH
         };
         match request {
             // この後に`Press`が来るので、まだ使わない
             Request::Test(key) => match hint {
-                Some(hint) if fits(hint, &key) => Request::Test(hint.key.clone()),
+                Some(hint) if fits(hint, &key) => Request::Test(match &hint.touched {
+                    Touched::Key { key, .. } => key.clone(),
+                    // 日本語入力がオンの間は、必ず受け取るキー
+                    Touched::Following(_) => "a".into(),
+                }),
                 _ => Request::Test(key),
             },
             Request::Press(key) => match hint.take() {
-                Some(hint) if fits(&hint, &key) => Request::Touch {
-                    key: hint.key,
-                    near: hint.near,
+                Some(hint) if fits(&hint, &key) => match hint.touched {
+                    Touched::Key { key, near } => Request::Touch { key, near },
+                    Touched::Following(index) => Request::Follow(index),
                 },
                 _ => Request::Press(key),
             },
@@ -87,6 +101,13 @@ impl Watchers {
         self.change(|now| (now.focused, now.screen) = (focused, screen));
     }
 
+    /// 入力先`id`が移った欄の種類。
+    pub fn field(&mut self, id: u64, field: Field) {
+        if self.current == Some(id) {
+            self.change(|now| now.field = (now.field.0 + 1, field));
+        }
+    }
+
     fn change(&mut self, change: impl FnOnce(&mut Glance)) {
         let before = self.now.clone();
         change(&mut self.now);
@@ -141,8 +162,14 @@ mod tests {
         assert!(glances.recv().unwrap().screen.on);
         watchers.focus(2, true, Screen::default());
         assert!(!glances.recv().unwrap().screen.on);
+        watchers.field(2, Field::Number);
+        assert_eq!(glances.recv().unwrap().field, (1, Field::Number));
+        // 同じ種類の別の欄に移ったことも伝える
+        watchers.field(2, Field::Number);
+        assert_eq!(glances.recv().unwrap().field, (2, Field::Number));
         // 後から届いた、前の入力先の知らせでは変わらない
         watchers.focus(1, false, Screen::default());
+        watchers.field(1, Field::Password);
         assert!(glances.try_recv().is_err());
         watchers.focus(2, false, Screen::default());
         assert!(!glances.recv().unwrap().focused);
@@ -163,8 +190,10 @@ mod tests {
     fn hints_are_used_only_for_the_same_key() {
         let hint = |since| {
             Some(Hint {
-                key: "t".into(),
-                near: vec![('r', 100)],
+                touched: Touched::Key {
+                    key: "t".into(),
+                    near: vec![('r', 100)],
+                },
                 since,
             })
         };
@@ -183,6 +212,17 @@ mod tests {
         assert!(matches!(tested, Request::Test(key) if key == "t"));
         let pressed = Hint::apply(&mut stand_in, press(STAND_IN));
         assert!(matches!(pressed, Request::Touch { key, .. } if key == "t"));
+        let follow = || {
+            Some(Hint {
+                touched: Touched::Following(2),
+                since: now,
+            })
+        };
+        let pressed = Hint::apply(&mut follow(), press(STAND_IN));
+        assert!(matches!(pressed, Request::Follow(2)));
+        // 物理キーボードのキーが先に届いたら、そのキーを打つ
+        let pressed = Hint::apply(&mut follow(), press("k"));
+        assert!(matches!(pressed, Request::Press(key) if key == "k"));
         if let Some(old) = now.checked_sub(Duration::from_secs(5)) {
             assert!(matches!(
                 Hint::apply(&mut hint(old), press("t")),

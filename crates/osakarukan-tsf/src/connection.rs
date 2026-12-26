@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, may_start_server};
-use osakarukan_ipc::{Reply, Request};
+use osakarukan_ipc::{Field, Reply, Request};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
@@ -66,6 +66,15 @@ impl Connection {
         const SHORT: Duration = Duration::from_millis(50);
         self.focused = focused;
         let told = |client: &mut Client| client.tell(&Request::Focus(focused), SHORT).is_ok();
+        if self.client.as_mut().is_some_and(|client| !told(client)) {
+            self.drop_client();
+        }
+    }
+
+    /// 移った欄の種類を知らせる。返事は待たない。
+    pub fn tell_field(&mut self, field: Field) {
+        const SHORT: Duration = Duration::from_millis(50);
+        let told = |client: &mut Client| client.tell(&Request::Field(field), SHORT).is_ok();
         if self.client.as_mut().is_some_and(|client| !told(client)) {
             self.drop_client();
         }
