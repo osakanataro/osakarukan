@@ -133,6 +133,12 @@ class ImeService : InputMethodService() {
     /** 触れた候補を選ぶ。予測は、選んでいる状態にしてから番号で確定する。 */
     private fun choose(index: Int) {
         if (Host.state != Host.State.READY) return
+        if (!isWaiting && screen?.candidates?.isEmpty() == true) {
+            Engine.setPrivate(isPrivate)
+            composer.follow(index)
+            Host.afterKey(null)
+            return
+        }
         var place = index
         if (isWaiting) {
             // 見えていた候補を、今の候補の中から探す

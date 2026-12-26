@@ -24,6 +24,12 @@ pub const DEFAULT_LIMIT: usize = 10_000;
 /// 覚えておく打ち直しの種類の上限。
 const MAX_SLIPS: usize = 1000;
 
+/// 覚えておく、続けて確定した2つの文節の種類の上限。
+const MAX_LINKS: usize = 10_000;
+
+/// 同じつながりをこの回数使ったら、次の候補に出す。打ち間違いや、一度きりの文は出さない。
+const MIN_LINKS: u32 = 2;
+
 /// 同じ打ち直しがこの回数に達したら、直す候補とみなす。
 const MIN_REPEATS: u32 = 2;
 
@@ -218,6 +224,86 @@ impl Learning {
         transaction.commit()?;
         self.dirty = true;
         Ok(())
+    }
+
+    /// 続けて確定した文節のつながりを記録する。`previous`は、最初の文節の前に確定した表記。
+    ///
+    /// 学習がオフの間は、何も記録しない。
+    pub fn record_links(&mut self, previous: Option<&str>, clauses: &[Clause]) -> Result<()> {
+        self.record_links_at(previous, clauses, now())
+    }
+
+    fn record_links_at(
+        &mut self,
+        previous: Option<&str>,
+        clauses: &[Clause],
+        now: i64,
+    ) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let surfaces = clauses.iter().map(|clause| Some(clause.surface.as_str()));
+        let links: Vec<(&str, &Clause)> = std::iter::once(previous)
+            .chain(surfaces)
+            .zip(clauses)
+            .filter_map(|(previous, next)| Some((previous?, next)))
+            .filter(|(previous, next)| can_precede(previous) && can_follow(next))
+            .collect();
+        if links.is_empty() {
+            return Ok(());
+        }
+        let transaction = self.db.transaction()?;
+        for (previous, next) in links {
+            transaction.execute(
+                "INSERT INTO link (previous, reading, surface, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (previous, reading, surface)
+                 DO UPDATE SET count = count + 1, last_used = excluded.last_used",
+                params![previous, next.reading, next.surface, now],
+            )?;
+        }
+        transaction.execute(
+            "DELETE FROM link WHERE rowid IN (
+                 SELECT rowid FROM link
+                 ORDER BY last_used DESC, count DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+            [i64::try_from(MAX_LINKS)?],
+        )?;
+        transaction.commit()?;
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// `previous`の次によく確定した文節。よく使う順、最近使った順。無効にした語は含まない。
+    pub fn following(&self, previous: &str, limit: usize) -> Result<Vec<Clause>> {
+        self.following_at(previous, limit, now())
+    }
+
+    fn following_at(&self, previous: &str, limit: usize, now: i64) -> Result<Vec<Clause>> {
+        if !self.enabled {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.db.prepare_cached(
+            "SELECT reading, surface, count, last_used FROM link
+             WHERE previous = ?1 AND count >= ?2 AND NOT EXISTS (
+                 SELECT 1 FROM learning WHERE disabled = 1
+                 AND learning.reading = link.reading AND learning.surface = link.surface)",
+        )?;
+        let rows = statement.query_map(params![previous, MIN_LINKS], |row| {
+            let score = score(row.get(2)?, row.get(3)?, now);
+            let clause = Clause::new(row.get::<_, String>(0)?, row.get::<_, String>(1)?);
+            Ok((clause, score))
+        })?;
+        let mut found = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        found.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| a.0.surface.cmp(&b.0.surface))
+        });
+        let mut out: Vec<Clause> = Vec::new();
+        for (clause, _) in found {
+            if out.len() < limit && out.iter().all(|c| c.surface != clause.surface) {
+                out.push(clause);
+            }
+        }
+        Ok(out)
     }
 
     /// 打ち直しの一覧。多い順、新しい順。
@@ -448,6 +534,24 @@ pub(crate) fn is_usable(clause: &Clause) -> bool {
             .any(char::is_control)
 }
 
+/// 数字を含むか。番号や金額は、次に来る語の手がかりにも候補にもならない。
+fn has_number(text: &str) -> bool {
+    text.chars().any(char::is_numeric)
+}
+
+/// 次の語を考える手がかりになるか。「。」などで終わったら、文が切れている。
+fn can_precede(surface: &str) -> bool {
+    surface.ends_with(char::is_alphanumeric)
+        && surface.chars().count() <= MAX_SURFACE_CHARS
+        && !has_number(surface)
+}
+
+fn can_follow(clause: &Clause) -> bool {
+    is_usable(clause)
+        && clause.surface.contains(char::is_alphanumeric)
+        && !has_number(&clause.surface)
+}
+
 /// 確定回数を、最後に使ってからの時間で割り引く。
 fn score(count: u32, last_used: i64, now: i64) -> f64 {
     let age = now.saturating_sub(last_used).max(0) as f64;
@@ -480,7 +584,23 @@ fn empty() -> Result<Connection> {
          );",
     )?;
     add_revisions(&db)?;
+    add_links(&db)?;
     Ok(db)
+}
+
+/// 続けて確定した文節の表を用意する。前の版が保存したファイルにはない。
+fn add_links(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS link (
+             previous  TEXT NOT NULL,
+             reading   TEXT NOT NULL,
+             surface   TEXT NOT NULL,
+             count     INTEGER NOT NULL DEFAULT 1,
+             last_used INTEGER NOT NULL,
+             PRIMARY KEY (previous, reading, surface)
+         );",
+    )?;
+    Ok(())
 }
 
 /// 打ち直しの表を用意する。前の版が保存したファイルにはない。
@@ -509,6 +629,8 @@ fn load(plain: &[u8]) -> Result<Connection> {
     db.prepare("SELECT reading, surface, count, last_used, disabled FROM learning")?;
     add_revisions(&db)?;
     db.prepare("SELECT previous, typed, meant, count, last_used FROM revision")?;
+    add_links(&db)?;
+    db.prepare("SELECT previous, reading, surface, count, last_used FROM link")?;
     Ok(db)
 }
 
@@ -622,6 +744,58 @@ mod tests {
 
         assert!(learning.set_disabled(&kanji(), false).unwrap());
         assert_eq!(learning.lookup("かんじ").unwrap(), ["漢字"]);
+    }
+
+    #[test]
+    fn links_survive_a_restart_and_are_cleared_with_the_rest() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let next = |text: &str| Clause::new(text, text);
+        for _ in 0..3 {
+            learning
+                .record_links(Some("お世話に"), &[next("なって"), next("おります")])
+                .unwrap();
+        }
+        for _ in 0..2 {
+            learning
+                .record_links(Some("お世話に"), &[next("なりました")])
+                .unwrap();
+        }
+        // 1回だけのつながり、番号、文の切れ目の後は出さない
+        learning
+            .record_links(Some("お世話に"), &[next("なる")])
+            .unwrap();
+        for _ in 0..2 {
+            learning
+                .record_links(Some("番号"), &[next("0312")])
+                .unwrap();
+            learning
+                .record_links(Some("です。"), &[next("では")])
+                .unwrap();
+        }
+        learning.save().unwrap();
+
+        let mut learning = open(&dir);
+        let shown = |learning: &Learning, text: &str| -> Vec<String> {
+            let found = learning.following(text, 6).unwrap();
+            found.into_iter().map(|c| c.surface).collect()
+        };
+        assert_eq!(shown(&learning, "お世話に"), ["なって", "なりました"]);
+        assert_eq!(shown(&learning, "なって"), ["おります"]);
+        assert!(shown(&learning, "番号").is_empty());
+        assert!(shown(&learning, "です。").is_empty());
+
+        // 無効にした語は出さない。学習の一覧と書き出しには含めない
+        assert!(learning.list("").unwrap().is_empty());
+        let lines = crate::records::export(&learning).unwrap();
+        assert!(lines.iter().all(|line| !line.contains("お世話に")));
+        learning.record(&[next("なって")], false).unwrap();
+        learning.set_disabled(&next("なって"), true).unwrap();
+        assert_eq!(shown(&learning, "お世話に"), ["なりました"]);
+
+        learning.clear().unwrap();
+        assert!(shown(&learning, "お世話に").is_empty());
+        assert!(shown(&open(&dir), "お世話に").is_empty());
     }
 
     #[test]

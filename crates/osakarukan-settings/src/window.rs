@@ -664,6 +664,7 @@ impl Window {
             correction: is_on(CORRECTION),
             keyboard: is_on(KEYBOARD),
             marks: is_on(MARKS),
+            following: false,
         };
         self.say("");
         let report = self.ask(Manage::Set(preferences));

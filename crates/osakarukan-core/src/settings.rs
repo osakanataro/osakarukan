@@ -20,7 +20,12 @@ pub struct Settings {
     pub keyboard: bool,
     /// 候補のうち、学習した語に印を付ける。
     pub marks: bool,
+    /// 確定した後に、次に来そうな語を出す。Android版だけで使う。
+    pub following: bool,
 }
+
+/// Windows版にはまだないので、つながりを記録しないようにオフにする。
+const FOLLOWING: bool = cfg!(target_os = "android");
 
 impl Default for Settings {
     fn default() -> Self {
@@ -31,6 +36,7 @@ impl Default for Settings {
             correction: false,
             keyboard: false,
             marks: false,
+            following: FOLLOWING,
         }
     }
 }
@@ -64,19 +70,21 @@ impl Settings {
             correction: find("correction") == Some("on"),
             keyboard: find("keyboard") == Some("on"),
             marks: find("marks") == Some("on"),
+            following: find("following").map_or(FOLLOWING, |value| value == "on"),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let switch = |on| if on { "on" } else { "off" };
         let text = format!(
-            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\nmarks={}\n",
+            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\nmarks={}\nfollowing={}\n",
             self.style.name(),
             switch(self.learning),
             switch(self.prediction),
             switch(self.correction),
             switch(self.keyboard),
             switch(self.marks),
+            switch(self.following),
         );
         file::replace(path, &[text.as_bytes()]).context("設定を保存できません")
     }
@@ -99,6 +107,7 @@ mod tests {
                 correction: true,
                 keyboard: true,
                 marks: true,
+                following: true,
             };
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path), settings);

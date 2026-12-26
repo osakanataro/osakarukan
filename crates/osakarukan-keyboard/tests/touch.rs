@@ -357,6 +357,7 @@ fn types_by_touch() {
         prediction: true,
         correction: false,
         keyboard: false,
+        following: false,
         marks: false,
     };
     let answer = client.manage(Manage::Set(preferences), TIMEOUT);

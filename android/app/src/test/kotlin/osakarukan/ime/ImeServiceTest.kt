@@ -54,9 +54,17 @@ class ImeServiceTest {
         return List(row.childCount) { row.getChildAt(it) as TextView }.filter { it.isClickable }
     }
 
-    @Test
-    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
-    fun theSoftKeyboardOffersTheFirstConversionWhileTyping() {
+    /** 画面キーボードと、文字を入れる欄。 */
+    private class Field(val service: ImeService, val panel: SoftPanel, val editor: EditText) {
+        private val press =
+            ReflectionHelpers.getField<(String, List<Near>) -> Unit>(panel.keyboard, "press")
+
+        fun type(keys: String) = keys.forEach { press("$it", emptyList()) }
+
+        fun press(key: String) = press(key, emptyList())
+    }
+
+    private fun open(): Field {
         assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
         val service = Robolectric.buildService(ImeService::class.java).create().get()
         settle()
@@ -69,9 +77,54 @@ class ImeServiceTest {
         val panel = service.onCreateInputView() as SoftPanel
         service.onStartInput(field, false)
         service.onStartInputView(field, false)
+        return Field(service, panel, editor)
+    }
 
-        val press = ReflectionHelpers.getField<(String, List<Near>) -> Unit>(panel.keyboard, "press")
-        fun type(keys: String) = keys.forEach { press("$it", emptyList()) }
+    /** よく続けて使う語が、確定した直後に出る。触れると入り、カーソルを移すと消える。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun theNextWordIsOfferedAfterACommit() {
+        val field = open()
+        val (service, panel, editor) = Triple(field.service, field.panel, field.editor)
+        val on = Preferences("ms-ime", learning = true, prediction = true, following = true)
+        Engine.request(Protocol.set(on))
+        fun shown() = panel.candidates().map { "${it.text}" }
+        repeat(2) {
+            for (word in listOf("arigatou", "gozaimasu")) {
+                field.type(word)
+                field.press("Enter")
+            }
+            settle()
+            service.onStartInput(EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }, false)
+        }
+        editor.setText("")
+        field.type("arigatou")
+        field.press("Enter")
+        settle()
+        assertEquals(listOf("ございます"), shown())
+        // 自分で確定した知らせでは消えない
+        service.onUpdateSelection(0, 0, 5, 5, -1, -1)
+        assertEquals(listOf("ございます"), shown())
+        panel.candidates().single().performClick()
+        settle()
+        assertEquals("ありがとうございます", "${editor.text}")
+        assertEquals(emptyList<String>(), shown())
+
+        editor.setText("")
+        field.type("arigatou")
+        field.press("Enter")
+        assertEquals(listOf("ございます"), shown())
+        editor.setSelection(2)
+        service.onUpdateSelection(5, 5, 2, 2, -1, -1)
+        assertEquals(emptyList<String>(), shown())
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun theSoftKeyboardOffersTheFirstConversionWhileTyping() {
+        val field = open()
+        val (panel, editor) = field.panel to field.editor
+        fun type(keys: String) = field.type(keys)
         type("kanj")
         // 変換が済むまで、帯は前のまま
         assertEquals(emptyList<String>(), panel.candidates().map { it.text })

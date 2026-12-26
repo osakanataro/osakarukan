@@ -17,6 +17,8 @@ internal data class Screen(
     val selected: Int?,
     val page: Int,
     val pages: Int,
+    /** 何も入力していないときの、次に来そうな語。 */
+    val following: List<String> = emptyList(),
 ) {
     /** 変換も予測の選択もしていない、入力の途中。 */
     val isTyping get() = parts.isNotEmpty() && selected == null && parts.none { it.focused }
@@ -45,6 +47,8 @@ internal data class Preferences(
     val correction: Boolean = false,
     /** 候補のうち、学習した語に印を付ける。 */
     val marks: Boolean = false,
+    /** 確定した後に、次に来そうな語を出す。 */
+    val following: Boolean = false,
 )
 
 /** 一覧の先頭。[total]は、届かなかった分も含む件数。 */
@@ -78,6 +82,9 @@ internal object Protocol {
     /** 入力の途中の候補に、合間に済ませた変換を加える。 */
     const val SUGGEST = "\"Suggest\""
 
+    /** 次に来そうな語の[index]番目を確定する。 */
+    fun follow(index: Int): String = JSONObject().put("Follow", index).toString()
+
     fun press(key: String): String = JSONObject().put("Press", key).toString()
 
     /** 画面キーボードのキー。 */
@@ -110,6 +117,7 @@ internal object Protocol {
                 selected = if (screen.isNull("selected")) null else screen.getInt("selected"),
                 page = page.getInt(0),
                 pages = page.getInt(1),
+                following = screen.getJSONArray("following").let { List(it.length(), it::getString) },
             ),
             again = json.opt("again").let { again ->
                 when (again) {
@@ -151,6 +159,7 @@ internal object Protocol {
             .put("prediction", preferences.prediction)
             .put("correction", preferences.correction)
             .put("marks", preferences.marks)
+            .put("following", preferences.following)
         return manage("Set", values)
     }
 
@@ -234,6 +243,7 @@ internal object Protocol {
             prediction = values.getBoolean("prediction"),
             correction = values.getBoolean("correction"),
             marks = values.getBoolean("marks"),
+            following = values.getBoolean("following"),
         )
     }
 }

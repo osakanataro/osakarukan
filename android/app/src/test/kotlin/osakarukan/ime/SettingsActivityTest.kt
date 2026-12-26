@@ -30,7 +30,7 @@ class SettingsActivityTest {
         assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
         val controller = Robolectric.buildActivity(SettingsActivity::class.java).setup()
         settle()
-        val wanted = Preferences("atok", learning = true, prediction = true, correction = true, marks = true)
+        val wanted = Preferences("atok", learning = true, prediction = true, correction = true, marks = true, following = true)
         assertTrue(Protocol.answer(Engine.request(Protocol.set(wanted))!!).isSuccess)
         controller.recreate()
         settle()

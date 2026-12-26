@@ -30,7 +30,12 @@ internal class SoftPanel(
 
     fun show(screen: Screen) {
         showKeys(screen)
-        if (screen.candidates.isEmpty()) bar.showNote("") else bar.show(screen)
+        val following = screen.following.map { Item(it, learned = false) }
+        when {
+            screen.candidates.isNotEmpty() -> bar.show(screen)
+            screen.on && following.isNotEmpty() -> bar.show(screen.copy(candidates = following))
+            else -> bar.showNote("")
+        }
     }
 
     /** 候補の帯はそのままにして、キーだけを合わせる。 */

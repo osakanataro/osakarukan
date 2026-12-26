@@ -17,6 +17,9 @@ internal class Composer(
     /** アプリに未確定の文字がある。 */
     private var isComposing = false
 
+    /** 最後に確定した文字。カーソルがその直後にあるかを調べる。 */
+    private var last = ""
+
     /** キーを処理したら`true`。`false`なら、キーをアプリに渡す。 */
     fun press(key: String, near: List<Near> = emptyList()): Boolean {
         val connection = connection() ?: return false
@@ -27,12 +30,19 @@ internal class Composer(
         return apply(connection, reply) && reply.consumed
     }
 
+    /** 次に来そうな語の[index]番目を入れる。 */
+    fun follow(index: Int) {
+        val connection = connection() ?: return
+        send(Protocol.follow(index))?.let { apply(connection, it) }
+    }
+
     /** 入力の途中の候補に、合間に済ませた変換を加えたもの。 */
     fun suggest(): Screen? = send(Protocol.SUGGEST)?.screen
 
     /** 入力先が変わったとき。未確定の文字を次の入力先に持ち込まない。 */
     fun reset() {
         isComposing = false
+        last = ""
         discard()
     }
 
@@ -41,6 +51,14 @@ internal class Composer(
         // 前のキーについての通知が遅れて届くことがあるので、範囲が分からないときは何もしない
         val isOutside = composingStart >= 0 && (start < composingStart || end > composingEnd)
         if (isOutside) finish()
+        if (!isComposing && last.isNotEmpty() && hasMoved(start, end)) reset()
+    }
+
+    /** カーソルが、最後に確定した文字の直後ではない。調べられないアプリでは`false`。 */
+    private fun hasMoved(start: Int, end: Int): Boolean {
+        if (start != end) return true
+        val before = connection()?.getTextBeforeCursor(last.length, 0) ?: return false
+        return before.toString() != last
     }
 
     /** 未確定の文字があれば、見えているとおりに確定する。 */
@@ -87,6 +105,7 @@ internal class Composer(
             }
             if (reply.commit.isNotEmpty()) {
                 connection.commitText(reply.commit, 1)
+                last = reply.commit
                 isComposing = false
             }
             val parts = reply.screen.parts

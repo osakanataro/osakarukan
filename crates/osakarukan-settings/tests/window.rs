@@ -388,7 +388,7 @@ fn settings_can_be_changed_from_the_window() {
     let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
     assert_eq!(
         saved,
-        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\nmarks=on\n"
+        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\nmarks=on\nfollowing=off\n"
     );
 
     // 調整ファイル：読み込み、使えないファイル、外す

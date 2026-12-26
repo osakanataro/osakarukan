@@ -13,6 +13,7 @@ use karukan_engine::{RomajiConverter, hiragana_to_katakana};
 
 use crate::engine::Engine;
 use crate::keymap::{Command, Key, Keymap, Press, State, Style};
+use crate::learning::Clause;
 use crate::predict::{self, Prediction};
 use crate::revision::Drafts;
 use crate::sentence::Segment;
@@ -105,6 +106,8 @@ pub struct View {
     pub candidates: Vec<Candidate>,
     /// 選んでいる候補の位置。予測を表示しているだけなら`None`。
     pub selected: Option<usize>,
+    /// 何も入力していないときの、次に来そうな語。`Input::follow`で選ぶ。
+    pub following: Vec<String>,
 }
 
 /// 読みの1文字。
@@ -157,6 +160,10 @@ pub struct Input {
     just_learned: bool,
     /// 最近確定した文節。新しいものが後ろ。再変換だけに使い、保存しない。
     recent: VecDeque<Vec<Segment>>,
+    /// カーソルの直前にある、確定した文節の表記。分からなければ`None`。
+    last: Option<String>,
+    /// `last`の次に来そうな語。
+    following: Vec<Clause>,
     /// この入力で、消し始めたときのキー。打ち直しの記録に使う。
     drafts: Drafts,
     reconversion: Option<Reconversion>,
@@ -189,6 +196,8 @@ impl Input {
             selected: 0,
             just_learned: false,
             recent: VecDeque::new(),
+            last: None,
+            following: Vec::new(),
             drafts: Drafts::default(),
             reconversion: None,
         })
@@ -215,6 +224,9 @@ impl Input {
     /// 入力欄が記録しないことを望んでいるかを伝える。利用者による切り替えは、変えない。
     pub fn set_private(&mut self, private: bool) {
         self.private_field = private;
+        if private {
+            self.unlink();
+        }
     }
 
     /// 入力位置より前の文を伝える。入力位置が変わるたびに呼ぶ。
@@ -307,6 +319,7 @@ impl Input {
     /// アプリが入力をやめさせたときに、未確定の文字を確定せずに捨てる。
     pub fn discard(&mut self) {
         self.drafts.clear();
+        self.unlink();
         if self.state != State::Off {
             self.reset();
         }
@@ -344,6 +357,7 @@ impl Input {
         if !is_consumed {
             // ほかの場所での入力と比べないようにする
             self.drafts.clear();
+            self.unlink();
             return Ok(Response::default());
         }
         let press = normalize(press);
@@ -444,6 +458,7 @@ impl Input {
             }
             TurnOff => {
                 commit = self.commit_all(engine)?;
+                self.unlink();
                 self.state = State::Off;
             }
             HiraganaMode => self.set_mode(Mode::Hiragana),
@@ -467,9 +482,16 @@ impl Input {
                 Mode::Katakana => Mode::HalfKatakana,
                 _ => Mode::Hiragana,
             }),
-            TogglePrivate => self.private = !self.private,
-            InsertSpace | InsertFullSpace => commit = "　".to_string(),
+            TogglePrivate => {
+                self.private = !self.private;
+                self.unlink();
+            }
+            InsertSpace | InsertFullSpace => {
+                self.unlink();
+                commit = "　".to_string();
+            }
             InsertOtherSpace => {
+                self.unlink();
                 let is_half = self.mode == Mode::HalfAlphanumeric;
                 commit = if is_half { "　" } else { " " }.to_string();
             }
@@ -825,15 +847,17 @@ impl Input {
     /// 今見えている形で、すべて確定する。
     fn commit_all(&mut self, engine: &mut Engine) -> Result<String> {
         self.record_slips(engine)?;
-        let text = match self.state {
+        let segments = match self.state {
             State::Off | State::Empty => return Ok(String::new()),
             State::Typing => {
                 self.settle();
                 let text: String = self.letters.iter().map(|l| l.shown.as_str()).collect();
-                if self.mode.is_kana() && !self.word {
-                    self.remember(vec![Segment::plain(&self.reading(), text.clone(), false)]);
+                if !self.mode.is_kana() || self.word {
+                    self.unlink();
+                    self.reset();
+                    return Ok(text);
                 }
-                text
+                vec![Segment::plain(&self.reading(), text, false)]
             }
             State::Predicting
                 if self
@@ -844,27 +868,25 @@ impl Input {
                 // 変換キーで変換して、そのまま確定したときと同じ扱いにする
                 let (_, segments) = self.whole.take().unwrap_or_default();
                 self.just_learned = engine.commit(&segments, self.is_private())?;
-                let text = surface_of(&segments);
-                self.remember(segments);
-                text
+                segments
             }
             State::Predicting => {
                 let prediction = self.predictions[self.selected].clone();
                 self.just_learned = engine.commit_prediction(&prediction, self.is_private())?;
-                let text = prediction.surface;
-                self.remember(vec![Segment::plain(
+                vec![Segment::plain(
                     &prediction.reading,
-                    text.clone(),
+                    prediction.surface,
                     false,
-                )]);
-                text
+                )]
             }
             State::Converting => {
                 self.just_learned = engine.commit(&self.segments, self.is_private())?;
-                self.remember(self.segments.clone());
-                self.segments.iter().map(|s| s.surface.as_str()).collect()
+                self.segments.clone()
             }
         };
+        let text = surface_of(&segments);
+        self.link(engine, &segments)?;
+        self.remember(segments);
         self.reset();
         Ok(text)
     }
@@ -880,6 +902,7 @@ impl Input {
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();
         self.letters.drain(..length_of(&done));
         self.context.push_str(&text);
+        self.link(engine, &done)?;
         self.remember(done);
         if let Some(reconversion) = &mut self.reconversion {
             reconversion.original = None;
@@ -890,6 +913,43 @@ impl Input {
 
     fn original(&self) -> Option<&str> {
         self.reconversion.as_ref()?.original.as_deref()
+    }
+
+    /// 確定した文節のつながりを記録し、次に来そうな語を調べる。
+    fn link(&mut self, engine: &mut Engine, segments: &[Segment]) -> Result<()> {
+        // 再変換では、前に確定したときに記録している
+        let last = segments.last().filter(|_| self.reconversion.is_none());
+        let (Some(last), false) = (last, self.is_private()) else {
+            self.unlink();
+            return Ok(());
+        };
+        engine.link(self.last.as_deref(), segments)?;
+        self.following = engine.following(&last.surface)?;
+        self.last = Some(last.surface.clone());
+        Ok(())
+    }
+
+    /// カーソルの直前が、最後に確定した文節ではなくなった。
+    fn unlink(&mut self) {
+        self.last = None;
+        self.following.clear();
+    }
+
+    /// 次に来そうな語の`index`番目を選び、確定する。
+    pub fn follow(&mut self, engine: &mut Engine, index: usize) -> Result<Response> {
+        self.just_learned = false;
+        let chosen = self.following.get(index).cloned();
+        let Some(chosen) = chosen.filter(|_| self.state == State::Empty) else {
+            return Ok(Response::commit(""));
+        };
+        let segments = vec![Segment::plain(
+            &chosen.reading,
+            chosen.surface.clone(),
+            false,
+        )];
+        self.link(engine, &segments)?;
+        self.remember(segments);
+        Ok(Response::commit(chosen.surface))
     }
 
     /// 再変換のために、確定した文節を覚える。記録しない入力では覚えない。
@@ -906,6 +966,7 @@ impl Input {
     /// 再変換のために覚えた文字を忘れる。
     pub fn forget(&mut self) {
         self.recent.clear();
+        self.unlink();
     }
 
     /// アプリの文字をもう一度変換する。`selected`は選んでいる文字、`before`はその前の文。
@@ -947,6 +1008,7 @@ impl Input {
         if self.state == State::Off {
             self.mode = Mode::Hiragana;
         }
+        self.unlink();
         self.reset();
         self.letters = segments
             .iter()
@@ -1133,6 +1195,7 @@ impl Input {
             cursor: 0,
             candidates: Vec::new(),
             selected: None,
+            following: Vec::new(),
         };
         let mut whole = |text: String| {
             view.parts = vec![Part {
@@ -1141,7 +1204,10 @@ impl Input {
             }];
         };
         match self.state {
-            State::Off | State::Empty => {}
+            State::Off => {}
+            State::Empty => {
+                view.following = self.following.iter().map(|c| c.surface.clone()).collect();
+            }
             State::Typing => {
                 let shown = |letters: &[Letter]| -> String {
                     letters.iter().map(|l| l.shown.as_str()).collect()

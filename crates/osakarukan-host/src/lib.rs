@@ -43,6 +43,12 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: 
             }
         }
         Request::Suggest => input.suggest(engine),
+        Request::Follow(index) => {
+            if let Ok(response) = input.follow(engine, *index) {
+                reply.consumed = response.consumed;
+                reply.commit = response.commit;
+            }
+        }
         Request::Discard => input.discard(),
         Request::Private(private) => input.set_private(*private),
         Request::Reconvert { selected, before } => {
@@ -77,6 +83,7 @@ pub fn screen(input: &Input, marks: bool) -> Screen {
             .collect(),
         cursor: view.cursor,
         page: (page, view.candidates.len().div_ceil(PAGE)),
+        following: view.following,
         selected: view.selected.map(|index| index % PAGE),
         candidates: view
             .candidates

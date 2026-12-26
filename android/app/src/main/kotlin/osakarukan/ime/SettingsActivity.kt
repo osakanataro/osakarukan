@@ -31,6 +31,7 @@ class SettingsActivity : Activity() {
     private lateinit var styles: RadioGroup
     private lateinit var learning: Switch
     private lateinit var prediction: Switch
+    private lateinit var following: Switch
     private lateinit var correction: Switch
     private lateinit var marks: Switch
     private lateinit var clear: Button
@@ -89,6 +90,8 @@ class SettingsActivity : Activity() {
         note("1文字だけ隣のキーを打ったとみて、正しい語も候補に加えます。画面キーボードでは、いつも補います。")
         learning = add(Switch(this).apply { text = "学習を使う" })
         note("オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。")
+        following = add(Switch(this).apply { text = "画面キーボードで、確定した後に次の語の候補を出す" })
+        note("続けて確定した語の組を、端末の中に覚えます。同じ組を2回使うと、候補に出ます。学習がオフの間は、記録も利用もしません。")
         marks = add(Switch(this).apply { text = "候補のうち、学習した語に★を付ける" })
         button("学習した語の一覧") { startActivity(Intent(this, LearnedActivity::class.java)) }
         button("ユーザー辞書") { startActivity(Intent(this, WordsActivity::class.java)) }
@@ -113,6 +116,7 @@ class SettingsActivity : Activity() {
         correction.setOnCheckedChangeListener(changed)
         learning.setOnCheckedChangeListener(changed)
         marks.setOnCheckedChangeListener(changed)
+        following.setOnCheckedChangeListener(changed)
         enable(false)
 
         setContentView(ScrollView(this).apply {
@@ -130,7 +134,7 @@ class SettingsActivity : Activity() {
 
     private fun enable(isEnabled: Boolean) {
         val controls = List(styles.childCount, styles::getChildAt) +
-            listOf(prediction, correction, learning, marks, clear, export, tune)
+            listOf(prediction, correction, learning, marks, following, clear, export, tune)
         controls.forEach { it.isEnabled = isEnabled }
         if (!isEnabled) untune.isEnabled = false
     }
@@ -145,6 +149,7 @@ class SettingsActivity : Activity() {
             correction.isChecked = preferences.correction
             learning.isChecked = preferences.learning
             marks.isChecked = preferences.marks
+            following.isChecked = preferences.following
             isShowing = false
             enable(true)
             val tuning = Protocol.tuning(report)
@@ -165,6 +170,7 @@ class SettingsActivity : Activity() {
             prediction.isChecked,
             correction.isChecked,
             marks.isChecked,
+            following.isChecked,
         )
         Host.manage(Protocol.set(preferences), ::show)
     }
@@ -178,7 +184,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun confirmClear() = ask(
-        "学習した記録と打ち直しの記録を、無効にした印も含めてすべて削除します。" +
+        "学習した記録、続けて使った語の記録、打ち直しの記録を、無効にした印も含めてすべて削除します。" +
             "元に戻せません。ユーザー辞書は消えません。",
         "すべて削除",
     ) {

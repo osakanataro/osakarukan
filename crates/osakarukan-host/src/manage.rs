@@ -77,6 +77,7 @@ impl Store {
     fn apply(&self, engine: &mut Engine) {
         engine.set_prediction_enabled(self.settings.prediction);
         engine.set_correction_enabled(self.settings.correction);
+        engine.set_following_enabled(self.settings.following);
         if let Some(learning) = &mut engine.learning {
             learning.set_enabled(self.settings.learning);
         }
@@ -113,6 +114,7 @@ impl Store {
                     correction: preferences.correction,
                     keyboard: preferences.keyboard,
                     marks: preferences.marks,
+                    following: preferences.following,
                 };
                 settings.save(&self.folder.join("settings.txt"))?;
                 for input in inputs.values_mut() {
@@ -220,6 +222,7 @@ impl Store {
                 correction: self.settings.correction,
                 keyboard: self.settings.keyboard,
                 marks: self.settings.marks,
+                following: self.settings.following,
             },
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),

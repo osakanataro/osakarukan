@@ -34,6 +34,8 @@ pub enum Request {
     },
     /// 入力の途中の候補に、打鍵の合間に済ませた変換を加える。
     Suggest,
+    /// `Screen::following`の、この位置の語を確定する。
+    Follow(usize),
     /// 未確定の文字を捨てる。
     Discard,
     /// 今の入力欄が、学習に記録しないことを望んでいるか。変わったときに送る。
@@ -133,6 +135,9 @@ pub struct Preferences {
     /// 候補のうち、学習した語に印を付ける。
     #[serde(default)]
     pub marks: bool,
+    /// 確定した後に、次に来そうな語を出す。Android版だけの設定。
+    #[serde(default)]
+    pub following: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,6 +241,9 @@ pub struct Screen {
     pub selected: Option<usize>,
     /// 今のページ（0から）と、ページの数。
     pub page: (usize, usize),
+    /// 何も入力していないときの、次に来そうな語。
+    #[serde(default)]
+    pub following: Vec<String>,
 }
 
 impl Screen {

@@ -970,3 +970,93 @@ fn symbols_are_chosen_by_name_without_being_learned() {
     assert!(k.learned().is_empty());
     assert_eq!(k.press("'hosi Space Enter"), "ほし");
 }
+
+type Break = fn(&mut Keyboard);
+type Switch = fn(&mut Keyboard, bool);
+
+/// 次の語の予測をオンにして始める。
+fn following_keyboard() -> Keyboard {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.engine.set_following_enabled(true);
+    k
+}
+
+#[test]
+fn a_repeated_pair_is_offered_after_the_first_word() {
+    let mut k = following_keyboard();
+    for _ in 0..2 {
+        k.press("'arigatou Enter");
+        assert!(k.input.view().following.is_empty());
+        k.press("'gozaimasu Enter Enter");
+    }
+    k.press("'arigatou Enter");
+    assert_eq!(k.input.view().following, ["ございます"]);
+    // 打ち始めると消え、すべて消すとまた出る
+    k.press("'a");
+    assert!(k.input.view().following.is_empty());
+    k.press("Backspace");
+    assert_eq!(k.input.view().following, ["ございます"]);
+    let response = k.input.follow(&mut k.engine, 0).unwrap();
+    assert_eq!(response.commit, "ございます");
+    assert!(k.input.view().following.is_empty());
+    // もう一度頼まれても、何も入れない
+    assert_eq!(k.input.follow(&mut k.engine, 0).unwrap().commit, "");
+    // 選んだだけでは、語の学習はしない
+    assert!(k.learned().is_empty());
+}
+
+#[test]
+fn clauses_of_one_sentence_are_connected() {
+    let mut k = following_keyboard();
+    for _ in 0..2 {
+        k.press("'kanjiwokaku Space Enter Enter");
+    }
+    k.press("'kanjiwo Space Enter");
+    assert_eq!(k.input.view().following, ["書く"]);
+}
+
+/// 続けて入れていない2つの語は、つなげない。
+#[test]
+fn words_are_not_connected_across_a_break() {
+    let breaks: [(&str, Break); 5] = [
+        ("改行", |k| drop(k.press("Enter"))),
+        ("空白", |k| drop(k.press("Space"))),
+        ("英単語", |k| drop(k.press("'Abc Enter"))),
+        ("句点", |k| drop(k.press("'. Enter"))),
+        ("入力欄の移動", |k| k.input.discard()),
+    ];
+    for (name, stop) in breaks {
+        let mut k = following_keyboard();
+        for _ in 0..3 {
+            k.press("'arigatou Enter");
+            stop(&mut k);
+            k.press("'gozaimasu Enter Enter");
+        }
+        k.press("'arigatou Enter");
+        let shown = k.input.view().following;
+        assert!(!shown.contains(&"ございます".to_string()), "{name}");
+    }
+}
+
+#[test]
+fn private_and_disabled_input_leaves_no_connection() {
+    let settings: [(&str, Switch); 3] = [
+        ("記録しない欄", |k, on| k.input.set_private(!on)),
+        ("次の語の予測がオフ", |k, on| {
+            k.engine.set_following_enabled(on)
+        }),
+        ("学習がオフ", |k, on| {
+            k.engine.learning.as_mut().unwrap().set_enabled(on)
+        }),
+    ];
+    for (name, set) in settings {
+        let mut k = following_keyboard();
+        set(&mut k, false);
+        for _ in 0..3 {
+            k.press("'arigatou Enter 'gozaimasu Enter Enter");
+        }
+        set(&mut k, true);
+        k.press("'arigatou Enter");
+        assert!(k.input.view().following.is_empty(), "{name}");
+    }
+}

@@ -18,6 +18,7 @@ pub struct Engine {
     pub user: Option<UserDictionary>,
     prediction: bool,
     correction: bool,
+    following: bool,
     slips: Slips,
 }
 
@@ -30,6 +31,7 @@ impl Engine {
             user: None,
             prediction: true,
             correction: false,
+            following: false,
             slips: Slips::default(),
         }
     }
@@ -49,6 +51,33 @@ impl Engine {
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。初期状態ではオフ。
     pub fn set_correction_enabled(&mut self, enabled: bool) {
         self.correction = enabled;
+    }
+
+    /// 確定した文節のつながりを覚え、次の語の候補を出す。初期状態ではオフ。
+    pub fn set_following_enabled(&mut self, enabled: bool) {
+        self.following = enabled;
+    }
+
+    /// 続けて確定した文節を記録する。`previous`は、その直前に確定した表記。
+    pub(crate) fn link(&mut self, previous: Option<&str>, segments: &[Segment]) -> Result<()> {
+        let Some(learning) = self.learning.as_mut().filter(|_| self.following) else {
+            return Ok(());
+        };
+        let clauses: Vec<Clause> = segments
+            .iter()
+            .map(|s| Clause::new(s.reading.as_str(), s.surface.as_str()))
+            .collect();
+        learning.record_links(previous, &clauses)
+    }
+
+    /// `previous`を確定した後に、続けて確定しそうな文節。
+    pub(crate) fn following(&self, previous: &str) -> Result<Vec<Clause>> {
+        match &self.learning {
+            Some(learning) if self.following => {
+                learning.following(previous, predict::DEFAULT_LIMIT)
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// 調整ファイルの内容を使う。空なら、使わない状態に戻す。
