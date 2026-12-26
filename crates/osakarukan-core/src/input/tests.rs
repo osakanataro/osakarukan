@@ -5,6 +5,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::Converter;
 use crate::align::tests::dictionary;
+use crate::dictionary::Dictionary;
 use crate::learning::Learning;
 use crate::llm::Llm;
 use crate::protect::default_protector;
@@ -863,4 +864,31 @@ fn the_first_conversion_follows_the_typed_text() {
     keyboard.press("Right");
     keyboard.engine.set_prediction_enabled(false);
     assert!(suggested(&mut keyboard).is_empty());
+}
+
+#[test]
+fn a_usual_continuation_leads_only_in_the_middle_of_a_word() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    let words = [
+        ("ありが", "有賀", 5078),
+        ("ありがとう", "ありがとう", 592),
+        ("わたしのなつ", "私の夏", 4857),
+        ("かんじ", "感じ", 1678),
+        ("かんじる", "感じる", 100),
+    ];
+    keyboard.engine.converter.dict = Some(Dictionary::build(words).unwrap());
+    let mut first = |keys: &str| {
+        keyboard.press(keys);
+        let found = suggested(&mut keyboard);
+        keyboard.press("Escape Escape");
+        found.into_iter().take(2).map(|c| c.0).collect::<Vec<_>>()
+    };
+    assert_eq!(first("'ariga"), ["ありがとう", "ありが"]);
+    assert_eq!(first("'watashino"), ["わたしの", "私の夏"]);
+    assert_eq!(first("'kanji"), ["漢字", "感じる"]);
+    // 2番目に出した変換も、変換してそのまま確定したときと同じ扱い
+    keyboard.press("'ariga");
+    suggested(&mut keyboard);
+    assert_eq!(keyboard.press("Tab 2"), "ありが");
+    assert!(keyboard.learned().is_empty());
 }

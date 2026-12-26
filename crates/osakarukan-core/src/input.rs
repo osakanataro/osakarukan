@@ -143,7 +143,7 @@ pub struct Input {
     /// 打鍵の合間に済ませた、読みとその変換。
     prepared: Option<(String, Vec<Segment>)>,
     /// `predictions`の先頭が、読み全体の変換のときの文節。
-    whole: Option<Vec<Segment>>,
+    whole: Option<(usize, Vec<Segment>)>,
     segments: Vec<Segment>,
     current: usize,
     candidates: Vec<Candidate>,
@@ -243,6 +243,8 @@ impl Input {
     }
 
     /// 変換キーを押したときの最初の変換を、予測の先頭に加える。`prepare_suggestion`が済んでいなければ何もしない。
+    ///
+    /// 「ありが」のような語の途中では、先頭の予測の次にする。
     pub fn suggest(&mut self, engine: &Engine) {
         if self.whole.is_some() {
             return;
@@ -253,8 +255,9 @@ impl Input {
         let Some((_, segments)) = self.prepared.as_ref().filter(|(of, _)| *of == reading) else {
             return;
         };
+        let at = usize::from(engine.is_midway(&reading, &self.predictions));
         let surface = surface_of(segments);
-        self.whole = Some(segments.clone());
+        self.whole = Some((at, segments.clone()));
         let mut first = Prediction {
             reading,
             surface,
@@ -272,7 +275,8 @@ impl Input {
                 self.whole = None;
             }
         }
-        self.predictions.insert(0, first);
+        self.predictions
+            .insert(at.min(self.predictions.len()), first);
     }
 
     /// 入力の途中で変換を出せるときの読み。子音だけを打ったところでは出さない。
@@ -805,9 +809,14 @@ impl Input {
                 }
                 text
             }
-            State::Predicting if self.selected == 0 && self.whole.is_some() => {
+            State::Predicting
+                if self
+                    .whole
+                    .as_ref()
+                    .is_some_and(|(at, _)| *at == self.selected) =>
+            {
                 // 変換キーで変換して、そのまま確定したときと同じ扱いにする
-                let segments = self.whole.take().unwrap_or_default();
+                let (_, segments) = self.whole.take().unwrap_or_default();
                 self.just_learned = engine.commit(&segments, self.is_private())?;
                 let text = surface_of(&segments);
                 self.remember(segments);

@@ -9,7 +9,7 @@ use crate::revision::Slip;
 use crate::sentence::{self, Segment, Sentences};
 use crate::touch::{self, Near};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Converter, reading};
+use crate::{Candidate, Converter, Source, reading};
 
 pub struct Engine {
     pub converter: Converter,
@@ -197,6 +197,37 @@ impl Engine {
             return Ok(Vec::new());
         }
         predict::search(text, expansions, &self.words(), limit)
+    }
+
+    /// `reading`が語の途中で、先頭の予測がその続きらしいか。
+    ///
+    /// 「ありが」の「有賀」のように、めったに使わない語は、語の終わりとみなさない。続きも、
+    /// 「わたしの」の「私の夏」のような珍しい語なら使わない。費用は小さいほどよく使う。
+    pub(crate) fn is_midway(&self, reading: &str, predictions: &[Prediction]) -> bool {
+        const USUAL_WORD: f32 = 5000.0;
+        const USUAL_REST: f32 = 4000.0;
+        let dictionary = self.converter.system_dictionary();
+        let is_usual = |reading: &str, surface: Option<&str>, limit: f32| {
+            let entry = dictionary.and_then(|dictionary| dictionary.exact(reading));
+            entry.is_some_and(|entry| {
+                entry.all_words().any(|word| {
+                    let is_same = surface.is_none_or(|surface| surface == word.surface);
+                    is_same && !word.is_partial && word.cost < limit
+                })
+            })
+        };
+        let is_chosen = |p: &Prediction| matches!(p.source, Source::Learned | Source::User);
+        let Some(first) = predictions.first() else {
+            return false;
+        };
+        let is_rest = first.reading != reading && first.reading.starts_with(reading);
+        let is_word = predictions
+            .iter()
+            .any(|p| p.reading == reading && is_chosen(p));
+        is_rest
+            && !is_word
+            && !is_usual(reading, None, USUAL_WORD)
+            && (is_chosen(first) || is_usual(&first.reading, Some(&first.surface), USUAL_REST))
     }
 
     fn words(&self) -> Words<'_> {
