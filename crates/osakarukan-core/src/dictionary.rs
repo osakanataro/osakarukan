@@ -9,8 +9,10 @@
 //! 位置 u32 × (n + 1)：それぞれの読みの記録が始まる位置と、最後の記録の終わり
 //! 記録 × n（読みのバイト順）：
 //!   読みの長さ u16、読み
-//!   表記ごとに（費用の小さい順）：費用 i32、表記の長さ u16、表記
+//!   表記ごとに（費用の小さい順）：費用 u16、印 u16、表記の長さ u16、表記
 //! ```
+//!
+//! 印は、「書か」のような活用の途中の形なら1、ほかは0。
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
@@ -21,7 +23,7 @@ use anyhow::{Context, Result, bail, ensure};
 use memmap2::Mmap;
 
 const MAGIC: &[u8; 4] = b"OSKD";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const HEADER: usize = 12;
 
 enum Data {
@@ -58,6 +60,8 @@ pub struct Word<'a> {
     pub surface: &'a str,
     /// -500・log 確率。小さいほどよく使う。
     pub cost: f32,
+    /// 「書か」のような、続きがないと使えない形。変換には使い、予測には出さない。
+    pub is_partial: bool,
 }
 
 /// 入力した読みの続きを含む語。
@@ -68,18 +72,41 @@ pub struct Completion<'a> {
 }
 
 impl<'a> Entry<'a> {
-    /// 費用の小さい順。壊れた部分があれば、そこで終わる。
+    /// 読みをそのままかなで書いたものを除いた表記。費用の小さい順。
+    ///
+    /// 変換では、かなの表記を別に必ず候補に出す。
     pub fn words(&self) -> impl Iterator<Item = Word<'a>> + use<'a> {
+        let reading = self.reading;
+        self.all_words()
+            .filter(move |word| !is_kana_of(word.surface, reading))
+    }
+
+    /// 「チーズ」や「ありがとう」のような、かなの表記も含む。壊れた部分があれば、そこで終わる。
+    pub fn all_words(&self) -> impl Iterator<Item = Word<'a>> + use<'a> {
         let mut rest = self.rest;
         std::iter::from_fn(move || {
-            let (cost, after) = rest.split_first_chunk::<4>()?;
+            let (cost, after) = rest.split_first_chunk::<2>()?;
+            let (mark, after) = after.split_first_chunk::<2>()?;
             let (surface, after) = split_text(after)?;
             rest = after;
             Some(Word {
                 surface,
-                cost: i32::from_le_bytes(*cost) as f32,
+                cost: u16::from_le_bytes(*cost).into(),
+                is_partial: u16::from_le_bytes(*mark) != 0,
             })
         })
+    }
+}
+
+/// `surface`が、`reading`のひらがなか、カタカナに直しただけのものか。
+fn is_kana_of(surface: &str, reading: &str) -> bool {
+    surface == reading || surface.chars().eq(reading.chars().map(to_katakana))
+}
+
+fn to_katakana(c: char) -> char {
+    match c {
+        'ぁ'..='ゖ' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
+        _ => c,
     }
 }
 
@@ -114,6 +141,13 @@ impl Dictionary {
 
     /// 読み、表記、費用の組から作る。費用が同じ表記は、渡した順に並べる。
     pub fn build<'a>(words: impl IntoIterator<Item = (&'a str, &'a str, i32)>) -> Result<Self> {
+        Self::build_marked(words.into_iter().map(|(r, s, cost)| (r, s, cost, false)))
+    }
+
+    /// `build`と同じで、4つ目は`Word::is_partial`。
+    pub fn build_marked<'a>(
+        words: impl IntoIterator<Item = (&'a str, &'a str, i32, bool)>,
+    ) -> Result<Self> {
         Self::new(Data::Owned(encode(words)?))
     }
 
@@ -240,7 +274,8 @@ impl Dictionary {
                 }
                 // 長く補うものほど後ろにする。費用と同じ尺度なので、よく使う長い語は先に出る
                 let penalty = 500.0 * (50.0 * rest as f32).ln();
-                found.extend(entry.words().map(|word| {
+                let words = entry.all_words().filter(|word| !word.is_partial);
+                found.extend(words.map(|word| {
                     let completion = Completion {
                         reading: entry.reading,
                         surface: word.surface,
@@ -277,13 +312,17 @@ fn number(bytes: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
 }
 
-fn encode<'a>(words: impl IntoIterator<Item = (&'a str, &'a str, i32)>) -> Result<Vec<u8>> {
-    let mut entries: BTreeMap<&str, Vec<(i32, &str)>> = BTreeMap::new();
-    for (reading, surface, cost) in words {
+fn encode<'a>(words: impl IntoIterator<Item = (&'a str, &'a str, i32, bool)>) -> Result<Vec<u8>> {
+    let mut entries: BTreeMap<&str, Vec<(u16, bool, &str)>> = BTreeMap::new();
+    for (reading, surface, cost, is_partial) in words {
+        let cost = u16::try_from(cost).context("費用が範囲の外です")?;
         if reading.is_empty() || surface.is_empty() {
             bail!("読みか表記が空です");
         }
-        entries.entry(reading).or_default().push((cost, surface));
+        entries
+            .entry(reading)
+            .or_default()
+            .push((cost, is_partial, surface));
     }
     let add_text = |records: &mut Vec<u8>, text: &str| -> Result<()> {
         let length = u16::try_from(text.len()).context("語が長すぎます")?;
@@ -297,9 +336,10 @@ fn encode<'a>(words: impl IntoIterator<Item = (&'a str, &'a str, i32)>) -> Resul
     for (reading, mut words) in entries.iter().map(|(r, w)| (*r, w.clone())) {
         positions.push(start + records.len());
         add_text(&mut records, reading)?;
-        words.sort_by_key(|(cost, _)| *cost);
-        for (cost, surface) in words {
+        words.sort_by_key(|(cost, ..)| *cost);
+        for (cost, is_partial, surface) in words {
             records.extend(cost.to_le_bytes());
+            records.extend(u16::from(is_partial).to_le_bytes());
             add_text(&mut records, surface)?;
         }
     }
@@ -369,6 +409,26 @@ mod tests {
         assert_eq!(complete("かん", &["じゃ"], 9), ["患者"]);
         assert_eq!(complete("かん", &[], 1), ["漢字"]);
         assert!(complete("", &[], 9).is_empty());
+    }
+
+    #[test]
+    fn completions_are_whole_words_and_include_kana() {
+        let words = Dictionary::build_marked([
+            ("ちーず", "チーズ", 40, false),
+            ("ちーずずき", "チーズ好き", 10, false),
+            ("ちーか", "チー化", 0, true),
+        ])
+        .unwrap();
+        let surfaces = |found: Vec<Completion>| -> Vec<String> {
+            found.iter().map(|c| c.surface.to_string()).collect()
+        };
+        assert_eq!(
+            surfaces(words.complete("ちー", &[], 9)),
+            ["チーズ", "チーズ好き"]
+        );
+        // 変換では、かなの表記は別に加え、途中の形は使う
+        let words_of = |reading| words.exact(reading).unwrap().words().count();
+        assert_eq!((words_of("ちーず"), words_of("ちーか")), (0, 1));
     }
 
     #[test]

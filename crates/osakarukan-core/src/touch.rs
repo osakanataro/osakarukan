@@ -8,6 +8,7 @@ use anyhow::Result;
 use karukan_engine::RomajiConverter;
 
 use crate::Source;
+use crate::dictionary::{Entry, Word};
 use crate::predict::{Prediction, Words};
 
 /// 触れた場所の近くにある、ほかのキーと、それを押すつもりだったと考えるときの費用。
@@ -124,6 +125,24 @@ fn completion(rest: usize) -> f32 {
     }
 }
 
+/// 直した読みの候補に出す表記。
+///
+/// かなの表記は、「チーズ」のようにカタカナで書くのが最も普通の語だけにする。ひらがなまで加えると、
+/// 正しく打った「します」に「しまう」が混ざる。
+fn offered<'a>(entry: &Entry<'a>) -> impl Iterator<Item = Word<'a>> + use<'a> {
+    let is_katakana = |word: &Word| {
+        word.surface
+            .chars()
+            .all(|c| matches!(c, 'ァ'..='ヶ' | 'ー'))
+    };
+    let first = entry.all_words().next().filter(is_katakana);
+    let rest = entry.words().filter(move |word| Some(*word) != first);
+    first
+        .into_iter()
+        .chain(rest)
+        .filter(|word| !word.is_partial)
+}
+
 /// 直した読みの語を、ありそうな順に返す。`complete`なら、読みの続きも補う。
 pub(crate) fn corrections(
     romaji: &RomajiConverter,
@@ -177,7 +196,13 @@ pub(crate) fn corrections(
     // 打ったとおりの読みの語のうち、最もありそうなものの費用
     let mut best = f32::INFINITY;
     if let Some(dictionary) = words.dictionary {
-        let exact = |reading: &str| dictionary.exact(reading)?.words().next().map(|w| w.cost);
+        let exact = |reading: &str| {
+            dictionary
+                .exact(reading)?
+                .all_words()
+                .next()
+                .map(|w| w.cost)
+        };
         let starting = |v: &Variant| {
             let entries = complete.then(|| dictionary.starting(&v.text, MAX_RANGE));
             let entries = entries.flatten().unwrap_or_default();
@@ -202,13 +227,13 @@ pub(crate) fn corrections(
                 best = best.min(COMMON);
             }
             for (entry, more) in starting(typed) {
-                let cost = entry.words().next().map_or(f32::INFINITY, |w| w.cost);
+                let cost = entry.all_words().next().map_or(f32::INFINITY, |w| w.cost);
                 best = best.min(cost + more);
             }
         }
         for v in &variants {
             if let Some(entry) = dictionary.exact(&v.whole) {
-                for word in entry.words().take(2) {
+                for word in offered(&entry).take(2) {
                     add(
                         word.cost + v.cost,
                         false,
@@ -219,7 +244,7 @@ pub(crate) fn corrections(
                 }
             }
             for (entry, more) in starting(v) {
-                if let Some(word) = entry.words().next() {
+                if let Some(word) = offered(&entry).next() {
                     let cost = word.cost + v.cost + more;
                     add(cost, true, entry.reading, word.surface, Source::Dictionary);
                 }
@@ -327,6 +352,7 @@ mod tests {
             assert!(find(typed, true).iter().any(|w| w == wanted), "{typed}");
             assert!(find(typed, false).iter().any(|w| w == wanted), "{typed}");
         }
+        assert!(find("chi-xu", false).iter().any(|w| w == "チーズ"));
         assert!(find("desu", true).is_empty() && find("shimasu", true).is_empty());
         assert!(find("ryouk", true).is_empty());
         // 正しく打ったときに、余計な語がどれだけ出るか

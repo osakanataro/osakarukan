@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use karukan_engine::dict::parse_sudachi_csvs;
 use karukan_engine::{hiragana_to_katakana, katakana_to_hiragana};
 use osakarukan_core::dictionary::Dictionary;
@@ -16,8 +16,8 @@ const USAGE: &str = "使い方:
   osakarukan-dict sudachi <出力> <small_lex.csv ...>
   osakarukan-dict check <辞書> <読みと表記のTSV>";
 
-/// 読み（ひらがな） → 表記 → コスト（小さいほど優先）
-type Words = HashMap<String, HashMap<String, i32>>;
+/// 読み（ひらがな） → 表記 → コスト（小さいほど優先）と、`Word::is_partial`
+type Words = HashMap<String, HashMap<String, (i32, bool)>>;
 
 fn main() -> Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
             let mut words = Words::new();
             for (reading, surfaces) in parse_sudachi_csvs(inputs)? {
                 for (surface, cost) in surfaces {
-                    add(&mut words, &reading, &surface, cost);
+                    add(&mut words, &reading, &surface, cost, false);
                 }
             }
             build(words, target)
@@ -43,39 +43,86 @@ fn main() -> Result<()> {
     }
 }
 
-/// 読みがかなだけの語を加える。かなのままの表記は、変換側が必ず候補に出すので省く。
-fn add(words: &mut Words, reading: &str, surface: &str, cost: i32) {
+/// 読みがかなだけの語を加える。「チーズ」のようなかなの表記も、予測に使うので残す。
+fn add(words: &mut Words, reading: &str, surface: &str, cost: i32, is_partial: bool) {
     let reading = katakana_to_hiragana(reading);
     let is_kana = |c| matches!(c, 'ぁ'..='ゖ' | 'ー');
-    if reading.is_empty()
-        || !reading.chars().all(is_kana)
-        || surface == reading
-        || surface == hiragana_to_katakana(&reading)
-    {
+    if reading.is_empty() || !reading.chars().all(is_kana) {
+        return;
+    }
+    // 途中の形を読みのままかなで書いたものは、変換にも予測にも使わない
+    if is_partial && (surface == reading || surface == hiragana_to_katakana(&reading)) {
         return;
     }
     words
         .entry(reading)
         .or_default()
         .entry(surface.to_string())
-        .and_modify(|old| *old = cost.min(*old))
-        .or_insert(cost);
+        .and_modify(|old| *old = (cost.min(old.0), is_partial && old.1))
+        .or_insert((cost, is_partial));
 }
 
 /// Mozcの形式：読み、左ID、右ID、コスト、表記。6列目がある行は誤記の訂正用なので除く。
 fn read_mozc(paths: &[PathBuf]) -> Result<Words> {
     let mut words = Words::new();
+    let mut known = KNOWN.map(|_| false);
     for path in paths {
         let file = File::open(path).with_context(|| format!("{}", path.display()))?;
         for line in BufReader::new(file).lines() {
             let line = line?;
             let columns: Vec<&str> = line.split('\t').collect();
-            if let [reading, _, _, cost, surface] = columns[..] {
-                add(&mut words, reading, surface, cost.parse()?);
+            if let [reading, _, id, cost, surface] = columns[..] {
+                let id = id.parse()?;
+                for (found, (word, kind)) in known.iter_mut().zip(KNOWN) {
+                    *found |= surface == word && kind_of(id) == kind;
+                }
+                let is_partial = is_partial(id, surface);
+                add(&mut words, reading, surface, cost.parse()?, is_partial);
             }
         }
     }
+    ensure!(
+        known == KNOWN.map(|_| true),
+        "品詞の番号が、想定したMozcの版と違います"
+    );
     Ok(words)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Verb,
+    Adjective,
+    Other,
+}
+
+/// 番号の並びが想定どおりかを確かめる語。
+const KNOWN: [(&str, Kind); 5] = [
+    ("書く", Kind::Verb),
+    ("食べる", Kind::Verb),
+    ("美しい", Kind::Adjective),
+    ("チーズ", Kind::Other),
+    ("東京", Kind::Other),
+];
+
+/// Mozcの品詞の番号（右ID）から、活用する語かを調べる。番号は辞書の版で変わる。
+fn kind_of(id: u32) -> Kind {
+    match id {
+        577..=1840 => Kind::Verb,
+        2391..=2485 | 2550..=2570 => Kind::Adjective,
+        _ => Kind::Other,
+    }
+}
+
+/// 「書か」や「よろしけれ」のような、続きがないと使えない形か。
+fn is_partial(id: u32, surface: &str) -> bool {
+    let Some(last) = surface.chars().last() else {
+        return true;
+    };
+    match kind_of(id) {
+        Kind::Verb => !"うくぐすつぬぶむる".contains(last),
+        Kind::Adjective => !"いく".contains(last),
+        Kind::Other => surface.chars().count() > 2 && last == 'っ',
+    }
 }
 
 fn build(words: Words, output: &Path) -> Result<()> {
@@ -85,12 +132,12 @@ fn build(words: Words, output: &Path) -> Result<()> {
         .iter()
         .flat_map(|(reading, surfaces)| {
             let words = surfaces.iter();
-            words.map(move |(surface, cost)| (reading.as_str(), surface.as_str(), *cost))
+            words.map(move |(surface, cost)| (reading.as_str(), surface.as_str(), cost.0, cost.1))
         })
         .collect();
     // 費用が同じ表記の順を、作るたびに変えない
     words.sort_unstable();
-    Dictionary::build(words)?.save(output)?;
+    Dictionary::build_marked(words)?.save(output)?;
     println!(
         "{:.1}MB",
         std::fs::metadata(output)?.len() as f64 / 1_000_000.0
@@ -148,19 +195,43 @@ mod tests {
     #[test]
     fn keeps_lowest_cost_and_skips_unusable_words() {
         let mut words = Words::new();
-        add(&mut words, "カンジ", "漢字", 50);
-        add(&mut words, "かんじ", "漢字", 30);
-        add(&mut words, "かんじ", "カンジ", 10);
-        add(&mut words, "abc", "ＡＢＣ", 10);
+        add(&mut words, "カンジ", "漢字", 50, false);
+        add(&mut words, "かんじ", "漢字", 30, false);
+        add(&mut words, "かんじ", "カンジ", 10, false);
+        add(&mut words, "abc", "ＡＢＣ", 10, false);
         assert_eq!(words.len(), 1);
-        assert_eq!(words["かんじ"], HashMap::from([("漢字".to_string(), 30)]));
+        let expected = [("漢字", (30, false)), ("カンジ", (10, false))];
+        let expected = expected.map(|(surface, cost)| (surface.to_string(), cost));
+        assert_eq!(words["かんじ"], HashMap::from(expected));
+    }
+
+    #[test]
+    fn unfinished_forms_are_marked() {
+        let (verb, adjective, noun) = (700, 2400, 1851);
+        for (id, surface, expected) in [
+            (verb, "書く", false),
+            (verb, "書か", true),
+            (adjective, "宜しく", false),
+            (adjective, "宜しけれ", true),
+            (noun, "チーズ", false),
+            (noun, "書き方", false),
+        ] {
+            assert_eq!(is_partial(id, surface), expected, "{surface}");
+        }
+        // 名詞にもなる形は残す。かなの途中の形は、どこにも使わない
+        let mut words = Words::new();
+        add(&mut words, "あつかい", "扱い", 10, true);
+        add(&mut words, "あつかい", "扱い", 90, false);
+        add(&mut words, "あつかい", "あつかい", 5, true);
+        let expected = HashMap::from([("扱い".to_string(), (10, false))]);
+        assert_eq!(words["あつかい"], expected);
     }
 
     #[test]
     fn mozc_dictionary_round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("dictionary00.txt");
-        let lines = "かんじ\t1\t1\t90\t幹事\nかんじ\t1\t1\t20\t漢字\nかんじ\t1\t1\t1\t誤\tSPELLING_CORRECTION\n";
+        let lines = "かく\t1\t650\t9\t書く\nたべる\t1\t650\t9\t食べる\nうつくしい\t1\t2400\t9\t美しい\nちーず\t1\t1851\t9\tチーズ\nとうきょう\t1\t1924\t9\t東京\nかんじ\t1\t1\t90\t幹事\nかんじ\t1\t1\t20\t漢字\nかんじ\t1\t1\t1\t誤\tSPELLING_CORRECTION\n";
         std::fs::write(&source, lines).unwrap();
         let output = dir.path().join("out.dict");
         build(read_mozc(&[source]).unwrap(), &output).unwrap();
