@@ -143,6 +143,19 @@ internal class SoftKeyboard(
         }
     }
 
+    /** 触れた場所のキー。文字のキーどうしの境目だけは、[aimedX]で決める。 */
+    private fun find(): KeyView? {
+        val touched = find(touchX, touchY)
+        if (touched?.key?.isCorrectable != true) return touched
+        return find(aimedX(), touchY)?.takeIf { it.key.isCorrectable } ?: touched
+    }
+
+    /** 押すつもりだった横の位置。指は画面の端まで届ききらず、中央寄りに触れやすいので、外側へずらす。 */
+    private fun aimedX(): Float {
+        val fromCenter = touchX * 2 / width - 1
+        return touchX + fromCenter * OUTWARD * width / KEYS_IN_ROW
+    }
+
     private fun find(x: Float, y: Float): KeyView? {
         if (rowHeight == 0) return null
         val row = (y / rowHeight).toInt().coerceIn(0, rowCount - 1)
@@ -159,7 +172,7 @@ internal class SoftKeyboard(
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 finish()
                 aim(event, index)
-                begin(find(touchX, touchY), event.getPointerId(index))
+                begin(find(), event.getPointerId(index))
             }
             MotionEvent.ACTION_MOVE -> move(event)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
@@ -186,7 +199,7 @@ internal class SoftKeyboard(
         if (index < 0) return
         aim(event, index)
         if (choices.isNotEmpty()) return choose()
-        val next = find(touchX, touchY)
+        val next = find()
         if (next === now || next == null || !next.isEnabled || hasRepeated) return
         val id = pointer
         release()
@@ -246,8 +259,9 @@ internal class SoftKeyboard(
     private fun near(pressed: SoftKey): List<Near> {
         if (!pressed.isCorrectable || rowHeight == 0) return emptyList()
         val keyWidth = width / KEYS_IN_ROW
+        val aimed = aimedX()
         fun distance(view: View): Float {
-            val x = (touchX - (view.left + view.right) / 2f) / keyWidth
+            val x = (aimed - (view.left + view.right) / 2f) / keyWidth
             val y = (touchY - (view.top + view.bottom) / 2f) / rowHeight
             return x * x + y * y
         }
@@ -323,6 +337,9 @@ internal class SoftKeyboard(
         /** 長押しで選ぶ文字の幅の下限（dp）。 */
         private const val MIN_CHOICE = 48
         private const val KEYS_IN_ROW = 10f
+
+        /** 画面の端で、触れた位置を外側へずらす幅。キーの幅に対する割合。中央に近いほど小さくする。 */
+        private const val OUTWARD = 0.2f
 
         /** 押し間違いの費用。変換エンジンの辞書と同じ尺度（-500・log 確率）。ばらつきは、キーの幅の0.35倍とみなす。 */
         private const val PER_DISTANCE = 2040f

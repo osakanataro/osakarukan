@@ -227,6 +227,30 @@ class SoftKeyboardTest {
         assertTrue(near.all { it.key in 'a'..'z' || it.key == '-' })
     }
 
+    /** 端に近い文字は、中央寄りに触れても打てる。 */
+    @Test
+    fun lettersNearTheEdgeReachTowardTheCenter() {
+        /** [left]と右隣の境目から、キーの幅の[part]だけ右に触れたときに打つキー。 */
+        fun typedAt(left: String, part: Float): String {
+            val view = key(left)
+            val at = view.right + part * WIDTH / 10 to center(left).second
+            touch(MotionEvent.ACTION_DOWN, at)
+            touch(MotionEvent.ACTION_UP, at)
+            return typed.last()
+        }
+        assertEquals(listOf("a", "s"), listOf(typedAt("a", 0.1f), typedAt("a", 0.3f)))
+        assertEquals(listOf("i", "o"), listOf(typedAt("i", -0.2f), typedAt("i", -0.05f)))
+        // 中央では変えない
+        assertEquals(listOf("t", "y"), listOf(typedAt("t", -0.05f), typedAt("t", 0.1f)))
+        // 文字を消すキーとシフトの範囲は変えない
+        assertEquals(listOf("m", "Backspace"), listOf(typedAt("m", -0.05f), typedAt("m", 0.1f)))
+        typed.clear()
+        val shift = key("z").left - 0.1f * WIDTH / 10 to center("z").second
+        touch(MotionEvent.ACTION_DOWN, shift)
+        touch(MotionEvent.ACTION_UP, shift)
+        assertEquals(emptyList<String>(), typed)
+    }
+
     @Test
     fun japaneseCannotBeTurnedOnInPasswords() {
         keyboard.look = SoftKeys.Look(isAllowed = false)

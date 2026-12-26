@@ -22,7 +22,7 @@ android {
         // 試すための版。配布した版と並べて入れられ、互いの設定と学習に触れない
         debug {
             applicationIdSuffix = ".tune"
-            versionNameSuffix = "-tune.8"
+            versionNameSuffix = "-tune.9"
         }
         // 調整中の版を配布用の署名で作るときの識別符。build-release.ps1の-Tagで指定する
         release {
