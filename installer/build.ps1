@@ -1,12 +1,14 @@
 ﻿# Windows用のインストーラーを作る。リポジトリの最上位のフォルダーで実行する
 # 環境変数はREADMEの「ビルドとテスト（Windows）」と同じ。長いパスで失敗するときは、CARGO_TARGET_DIRを短くする
 # RuntimeKey：Visual C++のランタイムを調べるレジストリーのキー。ない場合の動きを試すときに変える
-param([switch]$Inspect, [string]$RuntimeKey)
+# Tag：調整中の版に付ける識別符。`tune.1`なら、版は`0.0.3-tune.1`になる
+param([switch]$Inspect, [string]$RuntimeKey, [string]$Tag)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "$root\target" }
 $stage = "$target\installer\stage"; $out = "$target\installer"
 $version = [regex]::Match((Get-Content "$root\Cargo.toml" -Raw), '(?m)^version = "(.+)"').Groups[1].Value
+if ($Tag) { $version += "-$Tag" }
 
 function Invoke-Checked { param([string]$Exe, [string[]]$Arguments) & $Exe @Arguments; if ($LASTEXITCODE) { throw "$Exe : $LASTEXITCODE" } }
 

@@ -70,7 +70,7 @@ pub struct Marks {
     pub focused: u32,
 }
 
-/// 変換プロセスの返事をアプリの文章に反映し、候補を出す位置を`place`に伝える。
+/// 変換プロセスの返事をアプリの文章に反映する。
 pub fn update(
     context: &ITfContext,
     client: u32,
@@ -78,7 +78,6 @@ pub fn update(
     sink: &ITfCompositionSink,
     marks: Marks,
     reply: &Rc<Reply>,
-    place: impl Fn(RECT) + 'static,
 ) -> Result<()> {
     let editor = Editor {
         context: context.clone(),
@@ -87,15 +86,22 @@ pub fn update(
         marks,
     };
     let shown = reply.clone();
-    write(context, client, move |cookie| editor.apply(cookie, &shown))?;
-    if reply.screen.candidates.is_empty() {
-        return Ok(());
-    }
+    write(context, client, move |cookie| editor.apply(cookie, &shown))
+}
+
+/// 候補を出す位置を調べて`show`に伝える。
+pub fn locate(
+    context: &ITfContext,
+    client: u32,
+    composition: &Composition,
+    reply: &Reply,
+    show: impl Fn(RECT) + 'static,
+) -> Result<()> {
     // 文字の配置が決まってから位置を尋ねるように、別の編集セッションにする
     let (target, composition) = (context.clone(), composition.clone());
     let start = focused_start(reply);
     let find = move |cookie| {
-        place(position(&target, cookie, &composition, start).unwrap_or_else(pointer));
+        show(position(&target, cookie, &composition, start).unwrap_or_else(pointer));
         Ok(())
     };
     request(

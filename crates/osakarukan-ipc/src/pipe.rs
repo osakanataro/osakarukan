@@ -36,7 +36,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT,
+    PIPE_WAIT, PeekNamedPipe,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemServices::{
@@ -346,12 +346,24 @@ impl Client {
         self.send(request, timeout)
     }
 
+    /// `tell`で送った依頼への返事が、届き始めているか。
+    pub fn has_reply(&self) -> Result<bool> {
+        let mut bytes = 0;
+        unsafe { PeekNamedPipe(raw(&self.pipe), None, 0, None, Some(&mut bytes), None)? };
+        Ok(bytes > 0)
+    }
+
+    /// `tell`で送った依頼への返事を待つ。
+    pub fn reply(&mut self, timeout: Duration) -> Result<Reply> {
+        read(&mut self.until(timeout))
+    }
+
     /// 設定画面からの依頼を送る。
     pub fn manage(&mut self, request: Manage, timeout: Duration) -> Result<Answer> {
         self.send(&Request::Manage(request), timeout)
     }
 
-    /// 返事のない依頼を送る。相手が忙しくても待たない。
+    /// 依頼を送るだけで、返事は待たない。返事のある依頼なら、後で`reply`で受け取る。
     pub fn tell(&mut self, request: &Request, timeout: Duration) -> Result<()> {
         let bytes = encode(request)?;
         self.until(timeout).write_all(&bytes)

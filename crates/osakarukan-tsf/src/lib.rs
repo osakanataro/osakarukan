@@ -9,6 +9,7 @@ mod attribute;
 mod connection;
 mod edit;
 mod keys;
+mod late;
 mod local;
 mod register;
 mod service;

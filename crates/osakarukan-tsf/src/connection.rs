@@ -31,6 +31,17 @@ pub struct Connection {
     told: bool,
     /// 文字を入れる欄にいるか。
     focused: bool,
+    /// 後で受け取る返事。
+    later: Later,
+}
+
+/// `Connection::ask_later`の返事。
+#[derive(Default)]
+pub enum Later {
+    #[default]
+    None,
+    Waiting,
+    Ready(Reply),
 }
 
 impl Connection {
@@ -56,17 +67,62 @@ impl Connection {
         self.focused = focused;
         let told = |client: &mut Client| client.tell(&Request::Focus(focused), SHORT).is_ok();
         if self.client.as_mut().is_some_and(|client| !told(client)) {
-            self.client = None;
-            self.failed = Some(Instant::now());
+            self.drop_client();
         }
     }
 
+    /// 依頼を送り、返事は`take_later`で受け取る。送れなければ`false`。
+    pub fn ask_later(&mut self, request: &Request) -> bool {
+        const SHORT: Duration = Duration::from_millis(50);
+        self.receive();
+        self.later = Later::None;
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        if client.tell(request, SHORT).is_err() {
+            self.drop_client();
+            return false;
+        }
+        self.later = Later::Waiting;
+        true
+    }
+
+    /// 届いていれば返事を渡す。アプリを待たせない。
+    pub fn take_later(&mut self) -> Later {
+        if matches!(self.later, Later::Waiting) {
+            match self.client.as_ref().map(Client::has_reply) {
+                Some(Ok(false)) => return Later::Waiting,
+                Some(Ok(true)) => self.receive(),
+                _ => self.drop_client(),
+            }
+        }
+        std::mem::take(&mut self.later)
+    }
+
+    /// 次の返事と混ざらないように、待っている返事を受け取っておく。
+    fn receive(&mut self) {
+        if !matches!(self.later, Later::Waiting) {
+            return;
+        }
+        let reply = self.client.as_mut().map(|client| client.reply(TIMEOUT));
+        match reply {
+            Some(Ok(reply)) => self.later = Later::Ready(reply),
+            _ => self.drop_client(),
+        }
+    }
+
+    /// 途中まで読んだ返事が残りうるので、つなぎ直す。
+    fn drop_client(&mut self) {
+        self.client = None;
+        self.failed = Some(Instant::now());
+        self.later = Later::None;
+    }
+
     fn send(&mut self, request: &Request) -> Option<Reply> {
+        self.receive();
         let reply = self.client.as_mut()?.request(request, TIMEOUT).ok();
         if reply.is_none() {
-            // 途中まで読んだ返事が残りうるので、つなぎ直す
-            self.client = None;
-            self.failed = Some(Instant::now());
+            self.drop_client();
         }
         reply
     }

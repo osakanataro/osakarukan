@@ -524,6 +524,7 @@ impl Input {
             CommitFirstClause => commit = self.commit_clauses(engine, 1)?,
             CommitToClause => commit = self.commit_clauses(engine, self.current + 1)?,
             CommitPrediction => {
+                self.suggest(engine);
                 if !self.predictions.is_empty() {
                     self.state = State::Predicting;
                     self.selected = 0;
@@ -987,6 +988,7 @@ impl Input {
 
     fn move_candidate(&mut self, engine: &mut Engine, command: Command) -> Result<()> {
         if self.state != State::Converting {
+            self.suggest(engine);
             let count = self.predictions.len();
             if count == 0 {
                 return Ok(());

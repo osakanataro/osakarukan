@@ -19,8 +19,9 @@ use windows::Win32::UI::TextServices::{
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
-use crate::connection::Connection;
+use crate::connection::{Connection, Later};
 use crate::edit::{self, Composition, Field, Marks};
+use crate::late::Late;
 use crate::local::Local;
 use crate::window::Window;
 use crate::{Alive, attribute, guard, keys};
@@ -61,6 +62,7 @@ pub struct State {
     connection: RefCell<Connection>,
     composition: Composition,
     window: Rc<Window>,
+    late: Late,
     /// 日本語入力がオンか。変換プロセスの状態の写し。
     on: Cell<bool>,
     _alive: Alive,
@@ -73,6 +75,7 @@ impl TextService {
             connection: RefCell::default(),
             composition: Composition::default(),
             window: Rc::new(Window::new()),
+            late: Late::default(),
             on: Cell::new(false),
             _alive: Alive::new(),
         }))
@@ -160,6 +163,7 @@ impl State {
 
     /// 未確定の文字を、見えているまま確定する。未確定の文字がなければ`false`。
     fn end_composition(&self) -> bool {
+        self.late.stop();
         self.window.hide();
         let composition = self.composition.borrow_mut().take();
         let (Some(composition), Ok(active)) = (composition, self.active()) else {
@@ -225,11 +229,8 @@ impl TextService_Impl {
     }
 
     fn show(&self, context: &ITfContext, active: &Active, reply: Rc<Reply>) -> Result<()> {
-        if reply.screen.candidates.is_empty() {
-            self.window.hide();
-        }
+        self.late.stop();
         let sink: ITfCompositionSink = self.to_interface();
-        let (window, screen) = (self.window.clone(), reply.clone());
         let shown = edit::update(
             context,
             active.client,
@@ -237,14 +238,56 @@ impl TextService_Impl {
             &sink,
             active.marks,
             &reply,
-            move |place| window.show(&screen.screen, place),
         );
         if shown.is_err() && self.composition.borrow().is_none() {
             // アプリに出せなかった文字を、変換プロセスだけが持ち続けないようにする
             self.window.hide();
             self.ask(&Request::Discard);
+            return shown;
+        }
+        if reply.screen.is_typing() && self.connection.borrow_mut().ask_later(&Request::Suggest) {
+            // 予測だけを先に出すと、変換を加えたときに並びがずれる。届くまでは前の候補を残す
+            let service = self.to_object();
+            let (context, active) = (context.clone(), active.clone());
+            self.late
+                .start(move || service.show_later(&context, &active));
+        } else {
+            self.show_candidates(context, active, &reply)?;
         }
         shown
+    }
+
+    fn show_candidates(
+        &self,
+        context: &ITfContext,
+        active: &Active,
+        reply: &Rc<Reply>,
+    ) -> Result<()> {
+        if reply.screen.candidates.is_empty() {
+            self.window.hide();
+            return Ok(());
+        }
+        let (window, shown) = (self.window.clone(), reply.clone());
+        edit::locate(
+            context,
+            active.client,
+            &self.composition,
+            reply,
+            move |place| window.show(&shown.screen, place),
+        )
+    }
+
+    /// 変換を加えた候補が届いていれば出す。まだなら`true`。
+    fn show_later(&self, context: &ITfContext, active: &Active) -> bool {
+        let later = self.connection.borrow_mut().take_later();
+        match later {
+            Later::Waiting => return true,
+            Later::Ready(reply) if self.composition.borrow().is_some() => {
+                let _ = self.show_candidates(context, active, &Rc::new(reply));
+            }
+            _ => self.window.hide(),
+        }
+        false
     }
 
     fn activate(&self, manager: &ITfThreadMgr, client: u32) -> Result<()> {
@@ -337,6 +380,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                     .and_then(|active| unsafe { active.manager.GetFocus() })
                     .ok()
             } else {
+                self.late.stop();
                 self.window.hide();
                 None
             };
@@ -372,6 +416,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
         guard(|| {
             let ended = self.composition.borrow_mut().take();
             if ended.is_some() {
+                self.late.stop();
                 self.window.hide();
                 self.ask(&Request::Discard);
             }

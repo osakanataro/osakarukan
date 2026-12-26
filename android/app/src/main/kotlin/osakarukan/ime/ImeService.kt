@@ -27,7 +27,7 @@ class ImeService : InputMethodService() {
     /** 今、画面に出している候補など。 */
     private var screen: Screen? = null
 
-    /** 画面キーボードの候補が、まだ前のキーのもの。変換が済んだら書き換える。 */
+    /** 候補が、まだ前のキーのもの。変換が済んだら書き換える。 */
     private var isWaiting = false
 
     /** アプリが知らせた文字の位置。知らせないアプリでは`null`のまま。 */
@@ -247,7 +247,7 @@ class ImeService : InputMethodService() {
 
     private fun show(screen: Screen) {
         // 予測だけを先に出すと、変換を加えたときに並びがずれて、押し間違える
-        isWaiting = screen.isTyping && isAllowed && onEvaluateInputViewShown()
+        isWaiting = screen.isTyping && isAllowed
         if (isWaiting) {
             isOn = screen.on
             main.removeCallbacks(hideBar)

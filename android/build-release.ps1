@@ -7,7 +7,9 @@ param(
     [string]$Key = "$HOME\osakarukan-key\osakarukan-release.p12",
     [string]$Record = "$PSScriptRoot\release-certificate.txt",
     # 自動の試験用。省くと画面で尋ねる
-    [string]$PasswordFile
+    [string]$PasswordFile,
+    # 調整中の版に付ける識別符。`tune.1`なら、版は`0.0.2-tune.1`になる
+    [string]$Tag
 )
 $ErrorActionPreference = 'Stop'
 
@@ -24,7 +26,8 @@ foreach ($abi in 'arm64-v8a', 'x86_64') {
 
 $output = "$PSScriptRoot\app\build\outputs\apk\release"
 $ErrorActionPreference = 'Continue'
-& "$PSScriptRoot\gradlew.bat" -p $PSScriptRoot --no-daemon :app:assembleRelease
+$tags = if ($Tag) { , "-Ptag=$Tag" } else { @() }
+& "$PSScriptRoot\gradlew.bat" -p $PSScriptRoot --no-daemon  :app:assembleRelease
 if ($LASTEXITCODE) { throw 'ビルドに失敗しました' }
 $version = (Get-Content "$output\output-metadata.json" -Raw | ConvertFrom-Json).elements[0].versionName
 $apk = "$output\osakarukan-$version.apk"

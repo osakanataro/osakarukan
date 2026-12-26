@@ -50,6 +50,9 @@ const LOOK_EVERY: u32 = 250;
 /// 変換プロセスがなくなってから、終わるまでの時間。
 const LONELY: Duration = Duration::from_secs(60);
 
+/// 打ったキーの候補が届くのを待つ上限。
+const STALE: Duration = Duration::from_millis(500);
+
 const GLANCE: u32 = WM_APP + 1;
 /// 2つ目を開いたときに、先に動いている方が受け取る。
 const SHOW: u32 = WM_APP + 2;
@@ -74,6 +77,8 @@ struct State {
     /// ウィンドウの中の大きさ。
     size: (i32, i32),
     screen: Screen,
+    /// 最後にキーを打った時刻。その後の`screen`が届くまで持つ。
+    typed: Option<Instant>,
     /// 候補の、送っていないときの位置。
     items: Vec<Area>,
     scroll: f32,
@@ -202,6 +207,7 @@ impl State {
             scale: 1.0,
             size: (0, 0),
             screen: Screen::default(),
+            typed: None,
             items: Vec::new(),
             scroll: 0.0,
             drag: None,
@@ -292,6 +298,7 @@ impl State {
                 Glance::default()
             }
         };
+        self.typed = None;
         self.focused = glance.focused;
         self.screen = glance.screen;
         let look = Look {
@@ -305,6 +312,10 @@ impl State {
 
     /// 触れた候補を選ぶキー。予測は、選んでいる状態にしてから番号で確定する。
     fn choose(&self, x: f32) -> Vec<Typed> {
+        // 打ったばかりで、まだ前のキーの候補が見えている
+        if self.typed.is_some_and(|time| time.elapsed() < STALE) {
+            return Vec::new();
+        }
         let x = x + self.scroll;
         let Some(index) = self.items.iter().position(|area| x < area.right) else {
             return Vec::new();
@@ -578,6 +589,9 @@ impl App {
             is_composing,
             ..
         } = *state.board.look();
+        if !typed.is_empty() {
+            state.typed = Some(Instant::now());
+        }
         for key in typed {
             if key.name == MODE {
                 send::press(if is_on { "ImeOff" } else { "ImeOn" });

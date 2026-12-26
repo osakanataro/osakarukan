@@ -222,6 +222,14 @@ pub struct Screen {
     pub page: (usize, usize),
 }
 
+impl Screen {
+    /// 打っている途中か。このときは、`Request::Suggest`で変換を加えた候補を受け取れる。
+    pub fn is_typing(&self) -> bool {
+        let is_converting = self.parts.iter().any(|part| part.focused);
+        self.on && self.selected.is_none() && !self.parts.is_empty() && !is_converting
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub text: String,

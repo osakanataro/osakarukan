@@ -172,8 +172,17 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 let is_press = matches!(request, Request::Press(_));
                 let request = Hint::apply(&mut hint, request);
                 let answer = answer(engine, input, &request);
-                watchers.show(id, &answer.screen);
+                // 予測だけを先に見せると、変換を加えたときに並びがずれて、押し間違える
+                let is_typing = is_press && answer.screen.is_typing();
+                if !is_typing {
+                    watchers.show(id, &answer.screen);
+                }
                 let _ = reply.send(answer);
+                if is_typing {
+                    let _ = input.prepare_suggestion(engine);
+                    input.suggest(engine);
+                    watchers.show(id, &screen(input));
+                }
                 if is_press {
                     // 次のキーが来るまでの間に、変換を進めておく
                     let _ = input.prepare(engine);

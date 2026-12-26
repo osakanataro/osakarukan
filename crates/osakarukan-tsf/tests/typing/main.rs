@@ -56,6 +56,7 @@ const ZENKAKU: u16 = 0xF3;
 const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const ESCAPE: u16 = 0x1B;
+const TAB: u16 = 0x09;
 const DOWN: u16 = 0x28;
 const HENKAN: u16 = 0x1C;
 
@@ -467,6 +468,40 @@ fn types_into_an_application_without_registration() {
     assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
     assert!(candidate_window().is_none());
 
+    // 打つのをやめると、変換を加えた候補が出る。語の途中では、よく使う続きが先頭になる
+    let glances = watch();
+    let before = app.text();
+    let started = Instant::now();
+    app.type_keys("ariga");
+    println!("候補が出るまでの打鍵の最長 {:?}", app.slowest.take());
+    let typed = Instant::now();
+    while candidate_window().is_none() && started.elapsed() < Duration::from_secs(5) {
+        pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!("打ち終わってから候補まで {:?}", typed.elapsed());
+    let window = candidate_window().expect("候補が見えない");
+    if let Some(folder) = std::env::var_os("OSAKARUKAN_SHOTS") {
+        save(window, &Path::new(&folder).join("typing.bmp"));
+    }
+    let last = glances
+        .try_iter()
+        .last()
+        .expect("画面キーボードに伝わらない");
+    let shown: Vec<_> = last.screen.candidates.iter().map(|c| &c.text).collect();
+    assert_eq!(shown[..2], ["ありがとう", "有賀"]);
+    assert!(app.key(TAB));
+    assert_eq!(app.text(), format!("{before}ありがとう"));
+    while app.key(ESCAPE) {}
+    pump();
+    assert!(candidate_window().is_none());
+    // 文では、変換だけが出る。待たずに次のキーを打っても、順番は乱れない
+    app.type_keys("kyouhaiitenki");
+    assert!(app.key(TAB));
+    assert_eq!(app.text(), format!("{before}今日はいい天気"));
+    while app.key(ESCAPE) {}
+
+    // 候補から選ぶと学習し、次は先頭に印付きで出る
     // 候補から選ぶと学習し、次は先頭に印付きで出る
     app.type_keys("kanji");
     assert!(app.key(SPACE));
