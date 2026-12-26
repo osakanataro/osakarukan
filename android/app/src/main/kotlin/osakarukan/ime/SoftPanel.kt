@@ -29,7 +29,12 @@ internal class SoftPanel(
     }
 
     fun show(screen: Screen) {
+        showKeys(screen)
         if (screen.candidates.isEmpty()) bar.showNote("") else bar.show(screen)
+    }
+
+    /** 候補の帯はそのままにして、キーだけを合わせる。 */
+    fun showKeys(screen: Screen) {
         keyboard.look = keyboard.look.copy(isOn = screen.on, isComposing = screen.parts.isNotEmpty())
     }
 

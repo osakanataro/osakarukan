@@ -92,8 +92,8 @@ extern "system" fn Java_osakarukan_ime_Engine_setPrivate(_: JNIEnv, _: JClass, p
 
 /// キーの合間に、次の変換を進めておく。
 #[unsafe(no_mangle)]
-extern "system" fn Java_osakarukan_ime_Engine_prepare(_: JNIEnv, _: JClass) {
-    with_session(Session::prepare);
+extern "system" fn Java_osakarukan_ime_Engine_prepare(_: JNIEnv, _: JClass, suggests: jboolean) {
+    with_session(|session| session.prepare(suggests != 0));
 }
 
 /// 学習を保存する。

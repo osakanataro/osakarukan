@@ -18,9 +18,9 @@ internal object Engine {
     @JvmStatic
     external fun setPrivate(private: Boolean)
 
-    /** キーの合間に、次の変換を進めておく。 */
+    /** キーの合間に、次の変換を進めておく。[suggests]なら、[Protocol.SUGGEST]で出す変換も済ませる。 */
     @JvmStatic
-    external fun prepare()
+    external fun prepare(suggests: Boolean)
 
     @JvmStatic
     external fun save()

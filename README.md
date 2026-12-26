@@ -133,7 +133,7 @@ android\gradlew.bat -p android :app:assembleDebug
 
 ビルドしたPCのフォルダー名は、変換エンジンに残さない。残っていれば、途中で止まる。
 
-APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発者向けオプションでデバッグを有効にした端末には、次のコマンドで入れられる。
+APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発者向けオプションでデバッグを有効にした端末には、次のコマンドで入れられる。識別名が違うので、配布した版と並べて「osakarukan 調整版」として入る。設定と学習は別になる。
 
 ```powershell
 & "$env:ANDROID_HOME\platform-tools\adb.exe" install -r android\app\build\outputs\apk\debug\app-debug.apk

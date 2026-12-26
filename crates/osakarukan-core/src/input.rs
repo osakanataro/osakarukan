@@ -140,6 +140,10 @@ pub struct Input {
     /// 今押したキーの近くにあったキー。
     near: Near,
     predictions: Vec<Prediction>,
+    /// 打鍵の合間に済ませた、読みとその変換。
+    prepared: Option<(String, Vec<Segment>)>,
+    /// `predictions`の先頭が、読み全体の変換のときの文節。
+    whole: Option<Vec<Segment>>,
     segments: Vec<Segment>,
     current: usize,
     candidates: Vec<Candidate>,
@@ -174,6 +178,8 @@ impl Input {
             pending_near: Vec::new(),
             near: Near::new(),
             predictions: Vec::new(),
+            prepared: None,
+            whole: None,
             segments: Vec::new(),
             current: 0,
             candidates: Vec::new(),
@@ -222,6 +228,74 @@ impl Input {
                 .best(&self.reading(), &self.context, None)?;
         }
         Ok(())
+    }
+
+    /// 打鍵の合間に、`suggest`で出す変換を済ませておく。
+    pub fn prepare_suggestion(&mut self, engine: &Engine) -> Result<()> {
+        let Some(reading) = self.suggestible(engine) else {
+            return Ok(());
+        };
+        if self.prepared.as_ref().is_none_or(|(of, _)| *of != reading) {
+            let segments = engine.convert(&reading, &self.context)?;
+            self.prepared = Some((reading, segments));
+        }
+        Ok(())
+    }
+
+    /// 変換キーを押したときの最初の変換を、予測の先頭に加える。`prepare_suggestion`が済んでいなければ何もしない。
+    pub fn suggest(&mut self, engine: &Engine) {
+        if self.whole.is_some() {
+            return;
+        }
+        let Some(reading) = self.suggestible(engine) else {
+            return;
+        };
+        let Some((_, segments)) = self.prepared.as_ref().filter(|(of, _)| *of == reading) else {
+            return;
+        };
+        let surface = surface_of(segments);
+        self.whole = Some(segments.clone());
+        let mut first = Prediction {
+            reading,
+            surface,
+            source: Source::Llm,
+        };
+        let same = self
+            .predictions
+            .iter()
+            .position(|p| p.surface == first.surface);
+        if let Some(index) = same {
+            let found = self.predictions.remove(index);
+            if found.reading == first.reading {
+                // 学習した語の印と、選んだときの学習を残す
+                first = found;
+                self.whole = None;
+            }
+        }
+        self.predictions.insert(0, first);
+    }
+
+    /// 入力の途中で変換を出せるときの読み。子音だけを打ったところでは出さない。
+    fn suggestible(&self, engine: &Engine) -> Option<String> {
+        let is_at_end = self.cursor == self.letters.len();
+        if !engine.is_prediction_enabled()
+            || self.state != State::Typing
+            || self.word
+            || !self.mode.is_kana()
+            || !is_at_end
+        {
+            return None;
+        }
+        let mut reading = self.reading();
+        if !self.pending.is_empty() {
+            let spans = self.romaji.flush_spans(&self.pending);
+            let rest: String = spans.iter().map(|span| span.text.as_str()).collect();
+            if rest != "ん" {
+                return None;
+            }
+            reading += &rest;
+        }
+        (!reading.is_empty()).then_some(reading)
     }
 
     /// アプリが入力をやめさせたときに、未確定の文字を確定せずに捨てる。
@@ -636,6 +710,7 @@ impl Input {
 
     fn refresh_predictions(&mut self, engine: &mut Engine) -> Result<()> {
         self.predictions.clear();
+        self.whole = None;
         self.selected = 0;
         if self.word || !self.mode.is_kana() || self.cursor < self.letters.len() {
             return Ok(());
@@ -702,6 +777,8 @@ impl Input {
         self.pending.clear();
         self.pending_near.clear();
         self.predictions.clear();
+        self.prepared = None;
+        self.whole = None;
         self.segments.clear();
         self.candidates.clear();
         self.corrected = 0..0;
@@ -726,6 +803,14 @@ impl Input {
                 if self.mode.is_kana() && !self.word {
                     self.remember(vec![Segment::plain(&self.reading(), text.clone(), false)]);
                 }
+                text
+            }
+            State::Predicting if self.selected == 0 && self.whole.is_some() => {
+                // 変換キーで変換して、そのまま確定したときと同じ扱いにする
+                let segments = self.whole.take().unwrap_or_default();
+                self.just_learned = engine.commit(&segments, self.is_private())?;
+                let text = surface_of(&segments);
+                self.remember(segments);
                 text
             }
             State::Predicting => {

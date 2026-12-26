@@ -27,6 +27,9 @@ internal class Composer(
         return apply(connection, reply) && reply.consumed
     }
 
+    /** 入力の途中の候補に、合間に済ませた変換を加えたもの。 */
+    fun suggest(): Screen? = send(Protocol.SUGGEST)?.screen
+
     /** 入力先が変わったとき。未確定の文字を次の入力先に持ち込まない。 */
     fun reset() {
         isComposing = false

@@ -17,7 +17,10 @@ internal data class Screen(
     val selected: Int?,
     val page: Int,
     val pages: Int,
-)
+) {
+    /** 変換も予測の選択もしていない、入力の途中。 */
+    val isTyping get() = parts.isNotEmpty() && selected == null && parts.none { it.focused }
+}
 
 internal sealed interface Again {
     /** アプリの文字を調べて送る。 */
@@ -69,6 +72,9 @@ data class Revision(
 
 internal object Protocol {
     const val DISCARD = "\"Discard\""
+
+    /** 入力の途中の候補に、合間に済ませた変換を加える。 */
+    const val SUGGEST = "\"Suggest\""
 
     fun press(key: String): String = JSONObject().put("Press", key).toString()
 

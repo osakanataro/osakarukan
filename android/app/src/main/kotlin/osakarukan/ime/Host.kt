@@ -60,8 +60,19 @@ internal object Host {
         return reply
     }
 
-    fun afterKey() {
-        worker.execute(Engine::prepare)
+    /** 最後のキーの番号。 */
+    @Volatile
+    private var latest = 0
+
+    /** キーの合間の仕事をする。[suggest]は、変換が済んだら画面のスレッドで呼ぶ。次のキーが来ていれば呼ばない。 */
+    fun afterKey(suggest: (() -> Unit)? = null) {
+        val key = latest + 1
+        latest = key
+        worker.execute {
+            // 続けて打っている間は、古い読みの変換で次のキーを待たせない
+            if (key == latest) Engine.prepare(suggest != null)
+            if (suggest != null) main.post { if (key == latest) suggest() }
+        }
         main.removeCallbacks(save)
         main.postDelayed(save, SAVE_AFTER)
     }

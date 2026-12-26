@@ -810,3 +810,57 @@ fn symbols_from_the_screen_keyboard_keep_their_place() {
     keyboard.press("'i");
     assert_eq!(keyboard.press("Enter"), "あ「〜い");
 }
+
+/// 打鍵の合間の仕事をしてから、候補を求める。
+fn suggested(keyboard: &mut Keyboard) -> Vec<(String, Source)> {
+    let Keyboard { input, engine, .. } = keyboard;
+    input.prepare_suggestion(engine).unwrap();
+    input.suggest(engine);
+    let found = input.view().candidates;
+    found.into_iter().map(|c| (c.surface, c.source)).collect()
+}
+
+#[test]
+fn the_first_conversion_leads_the_predictions() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.press("'kanjiwokaku");
+    assert!(keyboard.input.view().candidates.is_empty());
+    assert_eq!(suggested(&mut keyboard)[0].0, "漢字を書く");
+    // 何度頼んでも増えない
+    assert_eq!(suggested(&mut keyboard).len(), 1);
+    // 変換してそのまま確定したときと同じで、学習しない
+    assert_eq!(keyboard.press("Tab 1"), "漢字を書く");
+    assert!(keyboard.learned().is_empty());
+}
+
+#[test]
+fn a_learned_word_keeps_its_mark_as_the_first_conversion() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.press("'kanji Space Space Enter");
+    let learned = keyboard.learned()[0].1.clone();
+    keyboard.press("'kanji");
+    let found = suggested(&mut keyboard);
+    let count = found.iter().filter(|(text, _)| *text == learned).count();
+    assert_eq!((&found[0], count), (&(learned, Source::Learned), 1));
+}
+
+#[test]
+fn the_first_conversion_follows_the_typed_text() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    // 子音だけのところでは出さず、最後の「n」は「ん」と考える
+    keyboard.press("'kanjik");
+    assert!(suggested(&mut keyboard).is_empty());
+    keyboard.press("Backspace 'n");
+    assert_eq!(suggested(&mut keyboard)[0].0, "かんじん");
+    // 前の読みの変換を、次の読みに出さない
+    keyboard.press("'a");
+    let Keyboard { input, engine, .. } = &mut keyboard;
+    input.suggest(engine);
+    assert!(input.view().candidates.is_empty());
+    // 途中にカーソルがあるときと、予測がオフのときも出さない
+    keyboard.press("Left");
+    assert!(suggested(&mut keyboard).is_empty());
+    keyboard.press("Right");
+    keyboard.engine.set_prediction_enabled(false);
+    assert!(suggested(&mut keyboard).is_empty());
+}

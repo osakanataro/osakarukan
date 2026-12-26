@@ -18,6 +18,14 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    buildTypes {
+        // 試すための版。配布した版と並べて入れられ、互いの設定と学習に触れない
+        debug {
+            applicationIdSuffix = ".tune"
+            versionNameSuffix = "-tune.1"
+        }
+    }
+
     // リポジトリに含めないモデルと辞書：model.gguf、tokenizer.json、mozc.dict
     sourceSets["main"].assets.directories.add("../../models")
     // licenses/build-licenses.ps1で作る、部品などの条件の一覧

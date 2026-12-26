@@ -64,10 +64,15 @@ impl Session {
         }
     }
 
-    pub fn prepare(&mut self) {
-        for input in self.inputs.values() {
+    /// `suggests`なら、入力の途中で候補に出す変換も済ませる。
+    pub fn prepare(&mut self, suggests: bool) {
+        for input in self.inputs.values_mut() {
             // 進めておけなくても、変換キーを押したときに変換する
-            let _ = input.prepare(&self.engine);
+            let _ = if suggests {
+                input.prepare_suggestion(&self.engine)
+            } else {
+                input.prepare(&self.engine)
+            };
         }
     }
 

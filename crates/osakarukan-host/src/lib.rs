@@ -40,6 +40,7 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
                 }
             }
         }
+        Request::Suggest => input.suggest(engine),
         Request::Discard => input.discard(),
         Request::Private(private) => input.set_private(*private),
         Request::Reconvert { selected, before } => {

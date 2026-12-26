@@ -63,6 +63,32 @@ class ComposerTest {
 
     private fun type(keys: String) = keys.forEach { assertTrue(composer.press("$it")) }
 
+    /** キーを打つたびに合間の仕事をして、入力の途中の候補を求める。 */
+    private fun suggestions(keys: String): List<String> {
+        for (key in keys) {
+            type("$key")
+            Engine.prepare(true)
+        }
+        return composer.suggest()!!.candidates.map { it.text }
+    }
+
+    @Test
+    fun theFirstConversionLeadsThePredictions() {
+        for (keys in listOf("kanji", "kyou", "nihon", "kyouhaiitenkidesu")) {
+            val first = suggestions(keys).first()
+            assertTrue(composer.press("Space"))
+            assertEquals(composing, first)
+            assertTrue(composer.press("Enter"))
+        }
+        // 触れて選ぶと、その変換で確定する
+        val first = suggestions("kyouhaiitenkidesu").first()
+        editor.setText("")
+        assertTrue(composer.press("Tab"))
+        assertTrue(composer.press("1"))
+        assertEquals("今日はいい天気です", first)
+        assertEquals(first, text)
+    }
+
     @Test
     fun typesConvertsAndCommits() {
         type("kyouhaiitenkidesu")

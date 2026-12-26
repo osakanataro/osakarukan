@@ -27,6 +27,9 @@ class ImeService : InputMethodService() {
     /** 今、画面に出している候補など。 */
     private var screen: Screen? = null
 
+    /** 画面キーボードの候補が、まだ前のキーのもの。変換が済んだら書き換える。 */
+    private var isWaiting = false
+
     /** アプリが知らせた文字の位置。知らせないアプリでは`null`のまま。 */
     private var anchor: CursorAnchorInfo? = null
     private var isAllowed = false
@@ -118,16 +121,30 @@ class ImeService : InputMethodService() {
         Trace.beginSection("osakarukan key")
         val isUsed = composer.press(key, near)
         Trace.endSection()
-        Host.afterKey()
+        Host.afterKey(if (isWaiting) ::suggest else null)
         return isUsed
+    }
+
+    /** 変換を加えた候補を出す。 */
+    private fun suggest() {
+        composer.suggest()?.let(::present)
     }
 
     /** 触れた候補を選ぶ。予測は、選んでいる状態にしてから番号で確定する。 */
     private fun choose(index: Int) {
         if (Host.state != Host.State.READY) return
+        var place = index
+        if (isWaiting) {
+            // 見えていた候補を、今の候補の中から探す
+            val text = screen?.candidates?.getOrNull(index)?.text
+            suggest()
+            place = screen?.candidates?.indexOfFirst { it.text == text } ?: -1
+            if (place < 0) return
+        }
         if (screen?.selected == null) send("Tab")
-        send("${index + 1}")
+        send("${place + 1}")
     }
+
 
     /** 画面キーボードのキー。 */
     private fun type(name: String, near: List<Near>) {
@@ -229,6 +246,19 @@ class ImeService : InputMethodService() {
     }
 
     private fun show(screen: Screen) {
+        // 予測だけを先に出すと、変換を加えたときに並びがずれて、押し間違える
+        isWaiting = screen.isTyping && isAllowed && onEvaluateInputViewShown()
+        if (isWaiting) {
+            isOn = screen.on
+            main.removeCallbacks(hideBar)
+            panel?.showKeys(screen)
+        } else {
+            present(screen)
+        }
+    }
+
+    private fun present(screen: Screen) {
+        isWaiting = false
         this.screen = screen
         main.removeCallbacks(hideBar)
         val hasSwitched = screen.on != isOn
