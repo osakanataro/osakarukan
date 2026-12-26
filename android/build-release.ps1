@@ -26,8 +26,8 @@ foreach ($abi in 'arm64-v8a', 'x86_64') {
 
 $output = "$PSScriptRoot\app\build\outputs\apk\release"
 $ErrorActionPreference = 'Continue'
-$tags = if ($Tag) { , "-Ptag=$Tag" } else { @() }
-& "$PSScriptRoot\gradlew.bat" -p $PSScriptRoot --no-daemon  :app:assembleRelease
+$tags = @(if ($Tag) { "-Ptag=$Tag" })
+& "$PSScriptRoot\gradlew.bat" -p $PSScriptRoot --no-daemon @tags :app:assembleRelease
 if ($LASTEXITCODE) { throw 'ビルドに失敗しました' }
 $version = (Get-Content "$output\output-metadata.json" -Raw | ConvertFrom-Json).elements[0].versionName
 $apk = "$output\osakarukan-$version.apk"
