@@ -80,6 +80,8 @@ pub struct Learning {
     enabled: bool,
     dirty: bool,
     last_commit: Vec<Clause>,
+    /// 調整ファイルの語。自分の学習の後に出す。保存する学習データには入れない。
+    tuned: Vec<Clause>,
 }
 
 impl Learning {
@@ -108,6 +110,7 @@ impl Learning {
             enabled: true,
             dirty: false,
             last_commit: Vec::new(),
+            tuned: Vec::new(),
         })
     }
 
@@ -128,6 +131,25 @@ impl Learning {
         if !enabled {
             self.last_commit.clear();
         }
+    }
+
+    /// 調整ファイルの語を入れ替える。学習がオフの間も使う。
+    pub fn set_tuned(&mut self, words: Vec<Clause>) {
+        self.tuned = words;
+    }
+
+    /// 調整ファイルの語のうち、`wanted`に合い、利用者が無効にしていないもの。
+    fn tuned(&self, wanted: impl Fn(&Clause) -> bool) -> Result<Vec<Clause>> {
+        let mut statement = self.db.prepare_cached(
+            "SELECT 1 FROM learning WHERE reading = ?1 AND surface = ?2 AND disabled = 1",
+        )?;
+        let mut found = Vec::new();
+        for word in self.tuned.iter().filter(|word| wanted(word)) {
+            if !statement.exists([&word.reading, &word.surface])? {
+                found.push(word.clone());
+            }
+        }
+        Ok(found)
     }
 
     /// 1回の確定を文節ごとに記録する。
@@ -215,7 +237,7 @@ impl Learning {
                 },
                 count,
                 last_used: row.get(4)?,
-                is_likely: count >= MIN_REPEATS && count * 2 > same,
+                is_likely: is_likely(count, same),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -227,9 +249,20 @@ impl Learning {
     }
 
     fn lookup_at(&self, reading: &str, now: i64) -> Result<Vec<String>> {
-        if !self.enabled {
-            return Ok(Vec::new());
+        let mut found = if self.enabled {
+            self.learned(reading, now)?
+        } else {
+            Vec::new()
+        };
+        for word in self.tuned(|word| word.reading == reading)? {
+            if !found.contains(&word.surface) {
+                found.push(word.surface);
+            }
         }
+        Ok(found)
+    }
+
+    fn learned(&self, reading: &str, now: i64) -> Result<Vec<String>> {
         let mut statement = self.db.prepare_cached(
             "SELECT surface, count, last_used FROM learning
              WHERE reading = ?1 AND disabled = 0",
@@ -243,17 +276,25 @@ impl Learning {
         Ok(found.into_iter().map(|(surface, _)| surface).collect())
     }
 
-    /// 表記が一致する記録の読み。最近使ったもの。オフの間と、無効の記録では`None`。
+    /// 表記が一致する記録の読み。最近使ったもの。なければ、調整ファイルの語の読み。
     pub fn reading_of(&self, surface: &str) -> Result<Option<String>> {
         if !self.enabled {
-            return Ok(None);
+            return self.tuned_reading_of(surface);
         }
         let mut statement = self.db.prepare_cached(
             "SELECT reading FROM learning WHERE surface = ?1 AND disabled = 0
              ORDER BY last_used DESC, count DESC LIMIT 1",
         )?;
         let mut rows = statement.query([surface])?;
-        Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => self.tuned_reading_of(surface),
+        }
+    }
+
+    fn tuned_reading_of(&self, surface: &str) -> Result<Option<String>> {
+        let words = self.tuned(|word| word.surface == surface)?;
+        Ok(words.into_iter().next().map(|word| word.reading))
     }
 
     /// 読みが`prefixes`のどれかで始まる記録を、よく使う順、最近使った順に返す。
@@ -262,9 +303,25 @@ impl Learning {
     }
 
     fn predict_at(&self, prefixes: &[String], limit: usize, now: i64) -> Result<Vec<Clause>> {
-        if !self.enabled {
-            return Ok(Vec::new());
+        let mut found = if self.enabled {
+            self.learned_from(prefixes, limit, now)?
+        } else {
+            Vec::new()
+        };
+        let is_start = |reading: &str| {
+            let mut prefixes = prefixes.iter().filter(|prefix| !prefix.is_empty());
+            prefixes.any(|prefix| reading.starts_with(prefix.as_str()))
+        };
+        for word in self.tuned(|word| is_start(&word.reading))? {
+            if !found.contains(&word) {
+                found.push(word);
+            }
         }
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    fn learned_from(&self, prefixes: &[String], limit: usize, now: i64) -> Result<Vec<Clause>> {
         let mut statement = self.db.prepare_cached(
             "SELECT reading, surface, count, last_used FROM learning
              WHERE reading >= ?1 AND reading < ?2 AND disabled = 0",
@@ -324,6 +381,16 @@ impl Learning {
             "UPDATE learning SET disabled = ?3 WHERE reading = ?1 AND surface = ?2",
             params![clause.reading, clause.surface, disabled],
         )?;
+        if changed == 0 && disabled && self.tuned.contains(clause) {
+            // まだ学習していない調整ファイルの語も、無効にしたことを覚える
+            self.db.execute(
+                "INSERT INTO learning (reading, surface, count, last_used, disabled)
+                 VALUES (?1, ?2, 0, ?3, 1)",
+                params![clause.reading, clause.surface, now()],
+            )?;
+            self.dirty = true;
+            return Ok(true);
+        }
         self.dirty |= changed > 0;
         Ok(changed > 0)
     }
@@ -365,7 +432,12 @@ impl Learning {
     }
 }
 
-fn is_usable(clause: &Clause) -> bool {
+/// 直す候補になるか。`same`は、同じ打ち間違いをした回数の合計。
+pub(crate) fn is_likely(count: u32, same: u32) -> bool {
+    count >= MIN_REPEATS && count > same / 2
+}
+
+pub(crate) fn is_usable(clause: &Clause) -> bool {
     !clause.reading.is_empty()
         && !clause.surface.is_empty()
         && clause.surface.chars().count() <= MAX_SURFACE_CHARS
@@ -807,5 +879,33 @@ mod tests {
         time("読み込み", &mut || drop(open(&dir)));
         let size = fs::metadata(dir.path().join("learning.dat")).unwrap().len();
         println!("ファイル: {}KB", size / 1000);
+    }
+
+    #[test]
+    fn tuned_words_follow_what_was_learned() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut learning = open(&dir);
+        let feeling = Clause::new("かんじ", "感じ");
+        learning.set_tuned(vec![feeling.clone(), kanji()]);
+        let lookup = |learning: &Learning| learning.lookup("かんじ").unwrap();
+        assert_eq!(lookup(&learning), ["感じ", "漢字"]);
+        learning.record(&[kanji()], false).unwrap();
+        assert_eq!(lookup(&learning), ["漢字", "感じ"]);
+        let predicted = learning.predict(&["かん".into()], 5).unwrap();
+        assert_eq!(predicted, [kanji(), feeling.clone()]);
+        assert_eq!(
+            learning.reading_of("感じ").unwrap().as_deref(),
+            Some("かんじ")
+        );
+        // 学習した語の一覧には出さない。無効にはできる
+        assert_eq!(learning.list("").unwrap().len(), 1);
+        assert!(learning.set_disabled(&feeling, true).unwrap());
+        assert_eq!(lookup(&learning), ["漢字"]);
+        assert_eq!(learning.reading_of("感じ").unwrap(), None);
+        assert!(learning.set_disabled(&feeling, false).unwrap());
+        learning.set_enabled(false);
+        assert_eq!(lookup(&learning), ["感じ", "漢字"]);
+        learning.set_tuned(Vec::new());
+        assert!(lookup(&learning).is_empty());
     }
 }

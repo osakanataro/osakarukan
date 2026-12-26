@@ -16,10 +16,10 @@ use osakarukan_ipc::{Learned, Manage, Report, Request, Status, Word};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
-use windows::Win32::UI::Controls::{TCM_GETITEMCOUNT, TCM_SETCURFOCUS};
+use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL, TCM_GETITEMCOUNT, TCM_SETCURFOCUS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_DOWN};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -60,6 +60,24 @@ fn find(process: u32, class: PCWSTR) -> Option<HWND> {
         after = Some(window);
     }
     None
+}
+
+/// 保存先を選ぶ画面の、ファイル名の欄。
+fn file_name(dialog: HWND) -> Option<HWND> {
+    unsafe extern "system" fn check(window: HWND, found: LPARAM) -> BOOL {
+        let mut class = [0; 32];
+        let length = unsafe { GetClassNameW(window, &mut class) } as usize;
+        let is_edit = String::from_utf16_lossy(&class[..length]) == "Edit";
+        if is_edit && unsafe { IsWindowVisible(window) }.as_bool() {
+            unsafe { *(found.0 as *mut Option<HWND>) = Some(window) };
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found: Option<HWND> = None;
+    let target = LPARAM(&raw mut found as isize);
+    let _ = unsafe { EnumChildWindows(Some(dialog), Some(check), target) };
+    found
 }
 
 struct Screen {
@@ -114,6 +132,50 @@ impl Screen {
                 self.is_enabled(button)
             }
         );
+    }
+
+    /// 記録を`path`に書き出す。確認と、保存先を選ぶ画面に答える。
+    fn export(&self, path: &Path) {
+        unsafe { PostMessageW(Some(self.item(206)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
+        let question = wait("確認が出ない", || find(self.process, w!("#32770")));
+        let yes = WPARAM(IDYES.0 as usize);
+        unsafe { PostMessageW(Some(question), WM_COMMAND, yes, LPARAM(0)).unwrap() };
+        self.answer_file(path, Some(question));
+        wait("書き出しが終わらない", || {
+            (self.message() == "記録を書き出しました").then_some(())
+        });
+    }
+
+    /// 調整ファイルを読み込む。
+    fn tune(&self, path: &Path, message: &str) {
+        unsafe { PostMessageW(Some(self.item(108)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
+        self.answer_file(path, None);
+        wait("読み込みが終わらない", || {
+            (self.message() == message).then_some(())
+        });
+    }
+
+    /// ファイルを選ぶ画面に答える。
+    fn answer_file(&self, path: &Path, before: Option<HWND>) {
+        let (dialog, field) = wait("ファイルを選ぶ画面が出ない", || {
+            let dialog = find(self.process, w!("#32770")).filter(|found| Some(*found) != before)?;
+            Some((dialog, file_name(dialog)?))
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let name = HSTRING::from(path);
+        let text = LPARAM(name.as_ptr() as isize);
+        unsafe {
+            // 打ったときと同じように入れないと、初めの名前のまま保存される
+            SendMessageW(field, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            SendMessageW(field, EM_REPLACESEL, Some(WPARAM(1)), Some(text));
+            std::thread::sleep(Duration::from_millis(300));
+            let mut buffer = [0; 600];
+            let to = LPARAM(buffer.as_mut_ptr() as isize);
+            let length = SendMessageW(field, WM_GETTEXT, Some(WPARAM(buffer.len())), Some(to)).0;
+            assert_eq!(buffer[..length as usize], name[..]);
+            let ok = WPARAM(IDOK.0 as usize);
+            PostMessageW(Some(dialog), WM_COMMAND, ok, LPARAM(0)).unwrap();
+        }
     }
 
     /// 確認の画面が出る操作を行い、`yes`か「いいえ」で答える。
@@ -329,6 +391,33 @@ fn settings_can_be_changed_from_the_window() {
         "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\nmarks=on\n"
     );
 
+    // 調整ファイル：読み込み、使えないファイル、外す
+    assert!(!screen.is_enabled(109));
+    let tuning = data.path().join("mine.txt");
+    std::fs::write(
+        &tuning,
+        "# osakarukan-tuning 1\nword\tきかい\t喜界\nslip\tk\to\ti\n",
+    )
+    .unwrap();
+    screen.tune(&tuning, "調整ファイルを読み込みました");
+    assert_eq!(status(&mut client).tuning, Some((1, 1)));
+    assert_eq!(screen.read(110), "使用中：語1件、打ち間違い1件");
+    screen.save("tuned.bmp");
+    let wrong = data.path().join("wrong.txt");
+    std::fs::write(&wrong, "きかい\t喜界\n").unwrap();
+    screen.tune(&wrong, "調整ファイルではありません");
+    assert_eq!(status(&mut client).tuning, Some((1, 1)));
+    for key in "kikai".chars().map(String::from).chain(["Space".into()]) {
+        client.request(&Request::Press(key), TIMEOUT).unwrap();
+    }
+    let reply = client.request(&Request::Press("Space".into()), TIMEOUT);
+    let found = reply.unwrap().screen.candidates;
+    assert!(found.iter().any(|item| item.text == "喜界"));
+    client.request(&Request::Discard, TIMEOUT).unwrap();
+    screen.click_and_answer(109, true);
+    assert_eq!(status(&mut client).tuning, None);
+    assert!(!data.path().join("tuning.txt").exists());
+
     // 打ち直し：一覧と、種類ごとの回数
     screen.send(100, TCM_SETCURFOCUS, 3);
     assert_eq!(screen.rows(402), 2);
@@ -354,6 +443,17 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(disabled(&mut client), [true, false]);
     screen.write(201, "");
     screen.save("learning.bmp");
+    // 書き出し：無効にした語と、打ち直しも含む
+    let file = data.path().join("records.txt");
+    screen.export(&file);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# osakarukan-records 1\r\n"));
+    let count = |start| text.lines().filter(|line| line.starts_with(start)).count();
+    assert_eq!((count("word\t"), count("slip\t")), (2, 2));
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("word\tかんじ\t") && l.ends_with("\toff"))
+    );
     screen.write(201, "かん");
     screen.choose_first(202, 204);
     screen.click(204);

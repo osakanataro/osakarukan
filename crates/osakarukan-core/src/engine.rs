@@ -8,6 +8,7 @@ use crate::predict::{self, Prediction, Words};
 use crate::revision::Slip;
 use crate::sentence::{self, Segment, Sentences};
 use crate::touch::{self, Near};
+use crate::tuning::{Slips, Tuning};
 use crate::user_dictionary::UserDictionary;
 use crate::{Candidate, Converter, Source, reading};
 
@@ -17,6 +18,7 @@ pub struct Engine {
     pub user: Option<UserDictionary>,
     prediction: bool,
     correction: bool,
+    slips: Slips,
 }
 
 impl Engine {
@@ -28,6 +30,7 @@ impl Engine {
             user: None,
             prediction: true,
             correction: false,
+            slips: Slips::default(),
         }
     }
 
@@ -46,6 +49,14 @@ impl Engine {
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。初期状態ではオフ。
     pub fn set_correction_enabled(&mut self, enabled: bool) {
         self.correction = enabled;
+    }
+
+    /// 調整ファイルの内容を使う。空なら、使わない状態に戻す。
+    pub fn set_tuning(&mut self, tuning: &Tuning) {
+        self.slips = tuning.slips.clone();
+        if let Some(learning) = &mut self.learning {
+            learning.set_tuned(tuning.words.clone());
+        }
     }
 
     /// 文を変換し、文節に分けて返す。`context`は入力位置より前の文。
@@ -246,7 +257,9 @@ impl Engine {
         keys: &[(char, Near)],
         complete: bool,
     ) -> Result<Vec<Prediction>> {
-        touch::corrections(romaji, keys, &self.words(), complete)
+        let mut keys = keys.to_vec();
+        self.slips.apply(&mut keys);
+        touch::corrections(romaji, &keys, &self.words(), complete)
     }
 
     fn sentences<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> Result<T> {

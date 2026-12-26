@@ -1,5 +1,13 @@
 package osakarukan.ime
 
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -7,7 +15,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class)
@@ -27,5 +37,63 @@ class SettingsActivityTest {
         controller.recreate()
         settle()
         assertEquals(wanted, preferences())
+    }
+
+    private fun SettingsActivity.press(name: String) {
+        fun find(view: View): Button? = when (view) {
+            is Button -> view.takeIf { it.text.startsWith(name) }
+            is ViewGroup -> List(view.childCount, view::getChildAt).firstNotNullOfOrNull(::find)
+            else -> null
+        }
+        val button = find(window.decorView)!!
+        assertTrue(button.isEnabled)
+        button.performClick()
+    }
+
+    private fun confirm() {
+        ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+        settle()
+    }
+
+    /** 開いた画面で[file]を選んだことにする。 */
+    private fun SettingsActivity.answer(action: String, file: Uri) {
+        val request = shadowOf(this).nextStartedActivityForResult
+        assertEquals(action, request.intent.action)
+        shadowOf(this).receiveResult(request.intent, Activity.RESULT_OK, Intent().setData(file))
+        settle()
+    }
+
+    private fun report() = Protocol.answer(Engine.request(Protocol.STATE)!!).getOrThrow()
+
+    @Test
+    fun recordsAreWrittenAndTuningIsRead() {
+        assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        settle()
+        Engine.request(Protocol.CLEAR_LEARNING)
+        val files = shadowOf(activity.contentResolver)
+
+        val written = ByteArrayOutputStream()
+        val target = Uri.parse("content://test/records")
+        files.registerOutputStream(target, written)
+        activity.press("学習と打ち直し")
+        confirm()
+        activity.answer(Intent.ACTION_CREATE_DOCUMENT, target)
+        assertTrue(written.toString("UTF-8").startsWith("# osakarukan-records 1\r\n"))
+
+        fun choose(text: String) {
+            val source = Uri.parse("content://test/tuning")
+            files.registerInputStream(source, text.byteInputStream())
+            activity.press("調整ファイルを読み込む")
+            activity.answer(Intent.ACTION_OPEN_DOCUMENT, source)
+        }
+        choose("# osakarukan-tuning 1\nword\tきかい\t喜界\nslip\tk\to\ti\n")
+        assertEquals(1 to 1, Protocol.tuning(report()))
+        // 使えないファイルでは、前のものを残す
+        choose("きかい\t喜界\n")
+        assertEquals(1 to 1, Protocol.tuning(report()))
+        activity.press("調整ファイルを外す")
+        confirm()
+        assertEquals(null, Protocol.tuning(report()))
     }
 }

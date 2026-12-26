@@ -129,6 +129,21 @@ internal object Protocol {
     const val STATE = "{\"Manage\":\"State\"}"
     const val CLEAR_LEARNING = "{\"Manage\":\"ClearLearning\"}"
 
+    fun export(skip: Int): String = manage("Export", JSONObject().put("skip", skip))
+
+    fun export(report: JSONObject): Page<String> {
+        val page = report.getJSONObject("Export")
+        val lines = page.getJSONArray("items")
+        return Page(page.getInt("total"), List(lines.length()) { lines.getString(it) })
+    }
+
+    /** 調整ファイルを使う。[text]が空なら外す。 */
+    fun tune(text: String): String = manage("Tune", JSONObject().put("text", text))
+
+    /** 使っている調整ファイルの、語と打ち間違いの件数。 */
+    fun tuning(report: JSONObject): Pair<Int, Int>? =
+        report.getJSONObject("State").optJSONArray("tuning")?.let { it.getInt(0) to it.getInt(1) }
+
     fun set(preferences: Preferences): String {
         val values = JSONObject()
             .put("style", preferences.style)

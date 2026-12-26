@@ -1,6 +1,7 @@
 //! ローマ字を入力して変換候補と処理時間を見るためのコマンド。
 
 mod keys;
+mod merge;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -18,9 +19,11 @@ use osakarukan_core::{Candidate, Converter, DEFAULT_BEAM, RomajiConverter, Sourc
 
 const USAGE: &str =
     "使い方: osakarukan-cli --model <GGUF> [--dict <辞書>] [--learn <学習ファイル>] [--user <ユーザー辞書>] [--beam N] [--threads N] [--bench] [--keys ms-ime|atok|google]
+       osakarukan-cli --model <GGUF> --dict <辞書> --out <調整ファイル> --merge <書き出した記録>...
 
   --bench を付けない場合は、ローマ字を1行ずつ入力して変換します。空行で終了します。
   --keys を付けると、キー操作を試せます。
+  --merge を付けると、端末ごとに書き出した記録をまとめて、調整ファイルの案を作ります。
   --model の代わりに環境変数 OSAKARUKAN_MODEL も使えます。";
 
 /// 測定用の文。ローマ字と、期待する変換結果。
@@ -49,6 +52,8 @@ struct Args {
     threads: u32,
     bench: bool,
     keys: Option<Style>,
+    out: Option<PathBuf>,
+    merge: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -57,6 +62,8 @@ fn parse_args() -> Result<Args> {
     let mut learn = None;
     let mut user = None;
     let mut keys = None;
+    let mut out = None;
+    let mut merge = Vec::new();
     let mut beam = DEFAULT_BEAM;
     let mut threads = 0;
     let mut bench = false;
@@ -75,6 +82,8 @@ fn parse_args() -> Result<Args> {
             "--beam" => beam = value()?.to_string_lossy().parse()?,
             "--threads" => threads = value()?.to_string_lossy().parse()?,
             "--bench" => bench = true,
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--merge" => merge.extend(args.by_ref().map(PathBuf::from)),
             "--keys" => {
                 let name = value()?;
                 keys = Some(
@@ -93,6 +102,8 @@ fn parse_args() -> Result<Args> {
         threads,
         bench,
         keys,
+        out,
+        merge,
     })
 }
 
@@ -107,6 +118,10 @@ fn main() -> Result<()> {
         return bench(converter);
     }
     let mut engine = Engine::new(converter);
+    if !args.merge.is_empty() {
+        let out = args.out.context("--out がありません")?;
+        return merge::run(&engine, &args.merge, &out);
+    }
     engine.learning = args
         .learn
         .map(|path| Learning::open(&path, default_protector(), learning::DEFAULT_LIMIT))

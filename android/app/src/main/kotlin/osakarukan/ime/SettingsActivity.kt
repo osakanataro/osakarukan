@@ -2,7 +2,10 @@ package osakarukan.ime
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.View
@@ -16,6 +19,10 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import org.json.JSONObject
 
 /** 使い始めるための案内と、基本の設定。 */
@@ -27,6 +34,10 @@ class SettingsActivity : Activity() {
     private lateinit var correction: Switch
     private lateinit var marks: Switch
     private lateinit var clear: Button
+    private lateinit var export: Button
+    private lateinit var tune: Button
+    private lateinit var untune: Button
+    private lateinit var tuned: TextView
 
     /**
      * 画面に設定を写している間は、変更とみなさない。
@@ -83,6 +94,17 @@ class SettingsActivity : Activity() {
         button("ユーザー辞書") { startActivity(Intent(this, WordsActivity::class.java)) }
         button("打ち直しの記録") { startActivity(Intent(this, RevisionsActivity::class.java)) }
         clear = button("学習した記録をすべて削除...", ::confirmClear)
+        export = button("学習と打ち直しの記録を書き出す...", ::confirmExport)
+        note("\n調整ファイルは、先に出す語と、しやすい打ち間違いを書いたファイルです。")
+        tuned = note("")
+        tune = button("調整ファイルを読み込む...") {
+            choose(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("text/*"), TUNE)
+        }
+        untune = button("調整ファイルを外す...") {
+            ask("調整ファイルを外して、使う前の状態に戻しますか？ 学習した記録は変わりません。", "外す") {
+                useTuning("", "調整ファイルを外しました")
+            }
+        }
         button("ライセンス") { startActivity(Intent(this, LicensesActivity::class.java)) }
 
         styles.setOnCheckedChangeListener { _, _ -> change() }
@@ -108,8 +130,9 @@ class SettingsActivity : Activity() {
 
     private fun enable(isEnabled: Boolean) {
         val controls = List(styles.childCount, styles::getChildAt) +
-            listOf(prediction, correction, learning, marks, clear)
+            listOf(prediction, correction, learning, marks, clear, export, tune)
         controls.forEach { it.isEnabled = isEnabled }
+        if (!isEnabled) untune.isEnabled = false
     }
 
     private fun show(result: Result<JSONObject>) {
@@ -124,6 +147,10 @@ class SettingsActivity : Activity() {
             marks.isChecked = preferences.marks
             isShowing = false
             enable(true)
+            val tuning = Protocol.tuning(report)
+            untune.isEnabled = tuning != null
+            tuned.text = tuning?.let { (words, slips) -> "使用中：語${words}件、打ち間違い${slips}件" }
+                ?: "調整ファイルは使っていません"
             val works = report.getJSONObject("State").getBoolean("learning_works")
             message.text = if (works) "使えます" else "学習データを読めないため、学習は止まっています"
         }
@@ -142,21 +169,107 @@ class SettingsActivity : Activity() {
         Host.manage(Protocol.set(preferences), ::show)
     }
 
-    private fun confirmClear() {
+    private fun ask(question: String, action: String, run: () -> Unit) {
         AlertDialog.Builder(this)
-            .setMessage("学習した記録と打ち直しの記録を、無効にした印も含めてすべて削除します。" +
-                "元に戻せません。ユーザー辞書は消えません。")
+            .setMessage(question)
             .setNegativeButton("やめる", null)
-            .setPositiveButton("すべて削除") { _, _ ->
-                Host.manage(Protocol.CLEAR_LEARNING) { result ->
-                    message.text = result.fold({ "学習した記録をすべて削除しました" }, { it.message })
-                }
-            }
+            .setPositiveButton(action) { _, _ -> run() }
             .show()
     }
 
-    private companion object {
-        val STYLES = listOf(
+    private fun confirmClear() = ask(
+        "学習した記録と打ち直しの記録を、無効にした印も含めてすべて削除します。" +
+            "元に戻せません。ユーザー辞書は消えません。",
+        "すべて削除",
+    ) {
+        Host.manage(Protocol.CLEAR_LEARNING) { result ->
+            message.text = result.fold({ "学習した記録をすべて削除しました" }, { it.message })
+        }
+    }
+
+    private fun confirmExport() = ask(
+        "学習した語と打ち直しの記録を、1つのファイルに書き出します。" +
+            "ファイルは暗号化されず、誰でも読めます。人名など、入力した語が含まれます。" +
+            "ユーザー辞書は含みません。",
+        "保存先を選ぶ",
+    ) {
+        val day = SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(Date())
+        val device = Build.MODEL.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-')
+        val name = "osakarukan-records-$device-$day.txt"
+        val create = Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain")
+        choose(create.putExtra(Intent.EXTRA_TITLE, name), EXPORT)
+    }
+
+    /** ファイルを選ぶ画面を開く。 */
+    private fun choose(intent: Intent, code: Int) {
+        try {
+            startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), code)
+        } catch (_: ActivityNotFoundException) {
+            message.text = "ファイルを選ぶ画面を開けません"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code, result, data)
+        val file = data?.data?.takeIf { result == RESULT_OK } ?: return
+        if (code == EXPORT) write(file) else read(file)
+    }
+
+    /** 記録を続きから読み、すべてそろったら[file]に書く。 */
+    private fun write(file: Uri, lines: List<String> = emptyList()) {
+        Host.manage(Protocol.export(lines.size)) { result ->
+            result.onFailure { message.text = it.message }
+            result.onSuccess { report ->
+                val page = Protocol.export(report)
+                val all = lines + page.items
+                if (page.items.isNotEmpty() && all.size < page.total) return@onSuccess write(file, all)
+                val text = all.joinToString("\r\n", postfix = "\r\n")
+                val isWritten = runCatching {
+                    contentResolver.openOutputStream(file, "wt")!!.use { it.write(text.toByteArray()) }
+                }.isSuccess
+                message.text = if (isWritten) "記録を書き出しました" else "ファイルに書き込めません"
+            }
+        }
+    }
+
+    private fun read(file: Uri) {
+        val text = runCatching {
+            contentResolver.openInputStream(file)!!.use { it.readNBytesUpTo(MAX_TUNING + 1) }
+        }.getOrNull()
+        if (text == null || text.isEmpty() || text.size > MAX_TUNING) {
+            message.text = "調整ファイルを読めません"
+        } else {
+            useTuning(text.decodeToString(), "調整ファイルを読み込みました")
+        }
+    }
+
+    private fun InputStream.readNBytesUpTo(limit: Int): ByteArray {
+        val bytes = ByteArray(limit)
+        var size = 0
+        while (size < limit) {
+            val count = read(bytes, size, limit - size)
+            if (count < 0) break
+            size += count
+        }
+        return bytes.copyOf(size)
+    }
+
+    private fun useTuning(text: String, done: String) {
+        Host.manage(Protocol.tune(text)) { result ->
+            show(result)
+            if (result.isSuccess) message.text = done
+        }
+    }
+
+    internal companion object {
+        const val EXPORT = 1
+        const val TUNE = 2
+
+        /** 読み込む調整ファイルの大きさの上限。変換エンジンでも確かめる。 */
+        private const val MAX_TUNING = 400_000
+
+        private val STYLES = listOf(
             "ms-ime" to "MS-IME風",
             "atok" to "ATOK風",
             "google" to "Google日本語入力風",

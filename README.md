@@ -85,6 +85,12 @@ cargo run --release -p osakarukan-cli -- --model models\model.gguf --dict models
 
 `--bench`で速度を測り、`--keys ms-ime`（`atok`、`google`）でキー操作を試せる。`--learn <ファイル>`で学習を、`--user <ファイル>`でユーザー辞書を使う。
 
+端末ごとに書き出した記録は、次のコマンドでまとめて、調整ファイルの案にできる。今の変換で最初に出る語や、回数の少ない語は、理由を付けて外す。語には個人の情報が含まれうるので、案を確かめてから使い、リポジトリには入れない。
+
+```powershell
+cargo run --release -p osakarukan-cli -- --model models\model.gguf --dict models\mozc.dict --out tuning.txt --merge 記録1.txt 記録2.txt
+```
+
 ### インストーラー
 
 [Inno Setup 7](https://jrsoftware.org/isinfo.php)（7.1.1）を入れて、次を実行する。`CARGO_TARGET_DIR`の`installer`フォルダーに、`osakarukan-setup-<版>.exe`ができる。

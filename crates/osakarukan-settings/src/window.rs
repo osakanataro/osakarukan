@@ -1,7 +1,9 @@
 //! 画面。「全般」「学習」「ユーザー辞書」「打ち直し」の4つのタブがある。
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 
 use osakarukan_ipc::{Learned, Manage, Page, Preferences, Report, Status, Word};
 use windows::Win32::Foundation::{
@@ -14,6 +16,10 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+};
 use windows::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, EM_SETCUEBANNER, EM_SETLIMITTEXT, ICC_LISTVIEW_CLASSES,
     ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH,
@@ -51,11 +57,15 @@ const LICENSES: u16 = 104;
 const CORRECTION: u16 = 105;
 const KEYBOARD: u16 = 106;
 const MARKS: u16 = 107;
+const TUNE: u16 = 108;
+const UNTUNE: u16 = 109;
+const TUNED: u16 = 110;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
 const ENABLE: u16 = 204;
 const CLEAR: u16 = 205;
+const EXPORT: u16 = 206;
 const FILTER: u16 = 301;
 const WORDS: u16 = 302;
 const READING: u16 = 303;
@@ -65,6 +75,9 @@ const ADD: u16 = 306;
 const REMOVE: u16 = 307;
 const KINDS: u16 = 401;
 const REVISIONS: u16 = 402;
+/// 読み込む調整ファイルの大きさの上限。変換プロセスでも確かめる。
+const MAX_TUNING: u64 = 400_000;
+
 const LABEL: u16 = 900;
 const MESSAGE: u16 = 901;
 
@@ -307,6 +320,17 @@ impl Window {
             "変更は、すぐにすべてのアプリに反映されます。",
             (30, 358, 540, 20),
         )?;
+        button(0, TUNE, "調整ファイル...", (30, 384, 120, 28))?;
+        button(0, UNTUNE, "外す", (158, 384, 70, 28))?;
+        self.add(
+            instance,
+            Some(0),
+            TUNED,
+            w!("STATIC"),
+            "",
+            SS_NOPREFIX,
+            (238, 390, 240, 20),
+        )?;
         button(0, LICENSES, "ライセンス...", (485, 384, 110, 28))?;
 
         edit(1, SEARCH, w!("読みか表記で検索"), (25, 48, 570, 24))?;
@@ -325,6 +349,7 @@ impl Window {
         )?;
         button(1, DISABLE, "無効にする", (25, 353, 110, 28))?;
         button(1, ENABLE, "有効に戻す", (143, 353, 110, 28))?;
+        button(1, EXPORT, "記録を書き出す...", (300, 353, 140, 28))?;
         button(1, CLEAR, "すべて削除...", (485, 353, 110, 28))?;
         label(
             1,
@@ -605,6 +630,14 @@ impl Window {
         for id in [STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
+        let tuning = status.as_ref().and_then(|status| status.tuning);
+        let tuned = match tuning {
+            Some((words, slips)) => format!("使用中：語{words}件、打ち間違い{slips}件"),
+            None => "調整ファイルは使っていません".to_string(),
+        };
+        let _ = unsafe { SetWindowTextW(self.control(TUNED), &HSTRING::from(tuned)) };
+        let _ = unsafe { EnableWindow(self.control(TUNE), status.is_some()) };
+        let _ = unsafe { EnableWindow(self.control(UNTUNE), tuning.is_some()) };
         if let Some(Status { preferences, .. }) = status {
             let style = STYLES.iter().position(|(id, _)| *id == preferences.style);
             send(self.control(STYLE), CB_SETCURSEL, style.unwrap_or(0), 0);
@@ -800,7 +833,10 @@ impl Window {
             }
             (DISABLE, BN_CLICKED) => self.set_disabled(true),
             (ENABLE, BN_CLICKED) => self.set_disabled(false),
+            (EXPORT, BN_CLICKED) => self.export(),
             (CLEAR, BN_CLICKED) => self.clear(),
+            (TUNE, BN_CLICKED) => self.tune(),
+            (UNTUNE, BN_CLICKED) => self.untune(),
             (LICENSES, BN_CLICKED) => {
                 if !crate::licenses::open() {
                     self.say("licenses.txtを開けません");
@@ -859,6 +895,110 @@ impl Window {
                 self.say("学習した記録をすべて削除しました");
             }
         }
+    }
+
+    /// 学習と打ち直しの記録を、利用者が選んだファイルに書く。
+    fn export(&self) {
+        let question = "学習した語と打ち直しの記録を、1つのファイルに書き出します。\n\
+                        ファイルは暗号化されず、誰でも読めます。人名など、入力した語が含まれます。\n\
+                        ユーザー辞書は含みません。\n\n書き出しますか？";
+        if !self.confirm(question) {
+            return;
+        }
+        self.say("");
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |time| time.as_secs());
+        let day = date(now as i64).replace('/', "");
+        let name = format!("osakarukan-records-windows-{day}.txt");
+        let Some(path) = self.choose_file(Some(name)) else {
+            return;
+        };
+        let mut lines = Vec::new();
+        loop {
+            let skip = lines.len();
+            let Some(Report::Export(page)) = self.ask(Manage::Export { skip }) else {
+                return;
+            };
+            let is_last = page.items.is_empty() || skip + page.items.len() >= page.total;
+            lines.extend(page.items);
+            if is_last {
+                break;
+            }
+        }
+        match std::fs::write(path, lines.join("\r\n") + "\r\n") {
+            Ok(()) => self.say("記録を書き出しました"),
+            Err(_) => self.say("ファイルに書き込めません。ほかの場所を選んでください"),
+        }
+    }
+
+    /// 調整ファイルを選んでもらい、変換プロセスに渡す。
+    fn tune(&self) {
+        self.say("");
+        let Some(path) = self.choose_file(None) else {
+            return;
+        };
+        let is_small = std::fs::metadata(&path).is_ok_and(|file| file.len() <= MAX_TUNING);
+        let text = std::fs::read_to_string(&path).ok().filter(|_| is_small);
+        let Some(text) = text.filter(|text| !text.is_empty()) else {
+            self.say("調整ファイルを読めません");
+            return;
+        };
+        let report = self.ask(Manage::Tune { text });
+        if report.is_some() {
+            self.say("調整ファイルを読み込みました");
+            self.show_status(report);
+        }
+    }
+
+    fn untune(&self) {
+        if !self.confirm(
+            "調整ファイルを外して、使う前の状態に戻しますか？\n学習した記録は変わりません。",
+        ) {
+            return;
+        }
+        self.say("");
+        let report = self.ask(Manage::Tune {
+            text: String::new(),
+        });
+        if report.is_some() {
+            self.say("調整ファイルを外しました");
+            self.show_status(report);
+        }
+    }
+
+    /// 読み込むファイルを尋ねる。`name`があれば、その名前で書き出す先を尋ねる。やめたら`None`。
+    fn choose_file(&self, name: Option<String>) -> Option<PathBuf> {
+        let is_new = name.is_some();
+        let flags = if is_new {
+            OFN_OVERWRITEPROMPT
+        } else {
+            OFN_FILEMUSTEXIST
+        };
+        let mut path = wide(&name.unwrap_or_default());
+        path.resize(1024, 0);
+        let mut request = OPENFILENAMEW {
+            lStructSize: size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: self.main,
+            lpstrFilter: w!("テキスト ファイル (*.txt)\0*.txt\0"),
+            lpstrFile: PWSTR(path.as_mut_ptr()),
+            nMaxFile: path.len() as u32,
+            lpstrDefExt: w!("txt"),
+            Flags: OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | flags,
+            ..Default::default()
+        };
+        let is_chosen = unsafe {
+            if is_new {
+                GetSaveFileNameW(&mut request)
+            } else {
+                GetOpenFileNameW(&mut request)
+            }
+        };
+        if !is_chosen.as_bool() {
+            return None;
+        }
+        let length = path.iter().position(|unit| *unit == 0)?;
+        Some(OsString::from_wide(&path[..length]).into())
     }
 
     fn add_word(&self) {

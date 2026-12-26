@@ -73,6 +73,14 @@ pub enum Manage {
         disabled: bool,
     },
     ClearLearning,
+    /// 学習と打ち直しの記録を、ファイルに書き出す行。初めの`skip`行を飛ばす。
+    Export {
+        skip: usize,
+    },
+    /// 調整ファイルの中身を使う。空なら外す。返事は`Report::State`。
+    Tune {
+        text: String,
+    },
     /// 打ち直しの記録。`query`は打ったキーか直したキーの一部。
     Revisions {
         query: String,
@@ -97,6 +105,8 @@ pub enum Report {
     Learned(Page<Learned>),
     Words(Page<Word>),
     Revisions(Revisions),
+    /// `total`は、飛ばした分も含む行の数。
+    Export(Page<String>),
     /// 対象があって変更したなら`true`。
     Changed(bool),
 }
@@ -132,6 +142,9 @@ pub struct Status {
     pub learning_works: bool,
     /// ユーザー辞書を読めたか。
     pub words_work: bool,
+    /// 使っている調整ファイルの、語と打ち間違いの件数。
+    #[serde(default)]
+    pub tuning: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

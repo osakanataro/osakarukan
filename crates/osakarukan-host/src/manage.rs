@@ -1,6 +1,7 @@
 //! 設定画面からの依頼。
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -9,8 +10,10 @@ use osakarukan_core::input::Input;
 use osakarukan_core::keymap::Style;
 use osakarukan_core::learning::{self, Clause, Learning};
 use osakarukan_core::protect::default_protector;
+use osakarukan_core::records;
 use osakarukan_core::revision::Kind;
 use osakarukan_core::settings::Settings;
+use osakarukan_core::tuning::Tuning;
 use osakarukan_core::user_dictionary::{self, UserDictionary};
 use osakarukan_ipc::{
     Answer, Learned, Manage, Page, Preferences, Report, Revision, Revisions, Status, Word,
@@ -19,10 +22,14 @@ use osakarukan_ipc::{
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
 
+/// 読み込んだ調整ファイルを置く名前。
+const TUNING: &str = "tuning.txt";
+
 /// 設定と、学習やユーザー辞書を置くフォルダー。
 pub struct Store {
     folder: PathBuf,
     settings: Settings,
+    tuning: Option<Tuning>,
 }
 
 impl Store {
@@ -31,7 +38,13 @@ impl Store {
     /// 学習やユーザー辞書を読めなくても、変換はできるようにする。ファイルには触れない。
     pub fn open(folder: PathBuf, engine: &mut Engine) -> Self {
         let settings = Settings::load(&folder.join("settings.txt"));
-        let store = Self { folder, settings };
+        let text = std::fs::read_to_string(folder.join(TUNING)).ok();
+        let tuning = text.and_then(|text| Tuning::parse(&text).ok());
+        let store = Self {
+            folder,
+            settings,
+            tuning,
+        };
         engine.learning = Learning::open(
             &store.learning(),
             default_protector(),
@@ -67,6 +80,7 @@ impl Store {
         if let Some(learning) = &mut engine.learning {
             learning.set_enabled(self.settings.learning);
         }
+        engine.set_tuning(self.tuning.as_ref().unwrap_or(&Tuning::default()));
     }
 
     pub fn answer(
@@ -148,6 +162,32 @@ impl Store {
                 self.apply(engine);
                 Report::Changed(true)
             }
+            Manage::Tune { text } => {
+                let path = self.folder.join(TUNING);
+                self.tuning = if text.is_empty() {
+                    match std::fs::remove_file(&path) {
+                        Err(error) if error.kind() != ErrorKind::NotFound => {
+                            return Err(error).context("調整ファイルを外せません");
+                        }
+                        _ => None,
+                    }
+                } else {
+                    // 使えない内容なら、前の調整ファイルを残す
+                    let tuning = Tuning::parse(&text)?;
+                    std::fs::write(&path, &text).context("調整ファイルを保存できません")?;
+                    Some(tuning)
+                };
+                self.apply(engine);
+                Report::State(self.status(engine))
+            }
+            Manage::Export { skip } => {
+                let learning = engine.learning.as_ref().context(NO_LEARNING)?;
+                let lines = records::export(learning)?;
+                Report::Export(Page {
+                    total: lines.len(),
+                    items: lines.into_iter().skip(skip).take(MAX_ITEMS).collect(),
+                })
+            }
             Manage::Revisions { query } => {
                 let learning = engine.learning.as_ref().context(NO_LEARNING)?;
                 Report::Revisions(revisions(learning, &query)?)
@@ -183,6 +223,7 @@ impl Store {
             },
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),
+            tuning: self.tuning.as_ref().map(|t| (t.words.len(), t.slips.len())),
         }
     }
 }
