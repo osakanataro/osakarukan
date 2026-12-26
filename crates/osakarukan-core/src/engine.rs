@@ -64,13 +64,14 @@ impl Engine {
             return Ok(Vec::new());
         };
         let (extra, dictionary) = self.sentences(|s| s.extra_for(segment))?;
-        self.converter.candidates(
+        let found = self.converter.candidates(
             &segment.reading,
             &left_of(segments, index, context),
             Some(&segment.surface),
             &extra,
             &dictionary,
-        )
+        )?;
+        Ok(sentence::ellipsis_candidates(&segment.reading, found))
     }
 
     /// `index`番目の文節を、選んだ候補にする。

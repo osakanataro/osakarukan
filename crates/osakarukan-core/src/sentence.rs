@@ -6,7 +6,7 @@ use crate::align::{Kind, Token, align, clauses};
 use crate::dictionary::Dictionary;
 use crate::learning::{Clause, Learning};
 use crate::user_dictionary::UserDictionary;
-use crate::{Extra, Source};
+use crate::{Candidate, Extra, Source};
 
 /// 文の中で置き換える語の、読みの最小の長さ。1文字では誤って当たりやすい。
 const MIN_CHARS: usize = 2;
@@ -146,7 +146,7 @@ impl Sentences<'_> {
         let tokens = self.tokens(reading, context)?;
         Ok(clauses_of(&tokens)
             .into_iter()
-            .map(|c| segment(&c))
+            .map(|c| with_ellipsis(segment(&c)))
             .collect())
     }
 
@@ -156,7 +156,11 @@ impl Sentences<'_> {
             Some((surface, source)) => vec![(Token::word(reading, &surface), source)],
             None => self.tokens(reading, context)?,
         };
-        Ok(segment(&tokens))
+        Ok(match tokens[..] {
+            // 登録語か学習した語は、そのまま使う
+            [(_, Source::User | Source::Learned)] => segment(&tokens),
+            _ => with_ellipsis(segment(&tokens)),
+        })
     }
 
     /// 文節の候補に加える語。語と、助詞を除いた語の両方で探す。
@@ -346,6 +350,96 @@ fn segment(tokens: &[(Token, Source)]) -> Segment {
     }
 }
 
+/// 「。。。」か「・・・」を「…」にする。6個なら「……」になる。
+fn ellipsis(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = rest.trim_start_matches(c);
+        let run = &rest[..rest.len() - after.len()];
+        let count = chars(run);
+        if matches!(c, '。' | '・') && count >= 3 {
+            out.push_str(&"…".repeat(count / 3));
+        } else {
+            out.push_str(run);
+        }
+        rest = after;
+    }
+    out
+}
+
+/// 変換した文節の終わりの「。。。」を「…」にする。登録語と学習した語の中は変えない。
+fn with_ellipsis(mut segment: Segment) -> Segment {
+    if ellipsis(&segment.reading) == segment.reading {
+        return segment;
+    }
+    let kept = match (&segment.stem, segment.source) {
+        (Some(stem), Source::User | Source::Learned)
+            if segment.surface.starts_with(&stem.surface) =>
+        {
+            stem.surface.len()
+        }
+        _ => 0,
+    };
+    let (word, marks) = segment.surface.split_at(kept);
+    segment.surface = word.to_string() + &ellipsis(marks);
+    segment
+}
+
+/// 「。。。」を含む文節の候補を、「…」の形にそろえる。「……」と元の形も選べるようにする。
+///
+/// 先頭は今の表記なので、変えない。
+pub(crate) fn ellipsis_candidates(reading: &str, found: Vec<Candidate>) -> Vec<Candidate> {
+    let short = ellipsis(reading);
+    if short == reading {
+        return found;
+    }
+    let mut found = found.into_iter();
+    let Some(shown) = found.next() else {
+        return Vec::new();
+    };
+    let is_only_marks = short.chars().all(|c| c == '…');
+    let base = ellipsis(&shown.surface);
+    let variant = |surface: String| Candidate {
+        surface,
+        source: Source::Kana,
+    };
+    let original = match is_only_marks {
+        true => reading.to_string(),
+        false => {
+            let dots: String = reading
+                .chars()
+                .rev()
+                .take_while(|c| "。・".contains(*c))
+                .collect();
+            base.replace('…', &dots)
+        }
+    };
+    let long = base.replace("……", "…").replace('…', "……");
+    let variants = [variant(base), variant(long), variant(original)];
+    let others: Vec<Candidate> = found
+        // 記号だけなら、LLMの候補は「。。」のような数の違うものになる
+        .filter(|_| !is_only_marks)
+        .map(|candidate| Candidate {
+            surface: ellipsis(&candidate.surface),
+            ..candidate
+        })
+        .collect();
+    let mut out: Vec<Candidate> = Vec::new();
+    for candidate in std::iter::once(shown).chain(others).chain(variants) {
+        if !out.iter().any(|c| c.surface == candidate.surface) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// 表記から、語の後に続くかなと記号を除く。記号は「…」になっていてもよい。
+fn strip_tail<'a>(surface: &'a str, tail: &str) -> Option<&'a str> {
+    let word = surface.strip_suffix(tail);
+    word.or_else(|| surface.strip_suffix(ellipsis(tail).as_str()))
+}
+
 /// 利用者が選んだ文節から、学習する語を取り出す。
 ///
 /// LLMの変換をそのまま確定した文節は覚えない。覚えると、文脈に合わせて選ばれた語が、
@@ -362,7 +456,7 @@ pub(crate) fn lessons(segments: &[Segment]) -> Vec<Clause> {
 pub(crate) fn learned_forms(segment: &Segment, surface: &str) -> Vec<Clause> {
     let mut forms = vec![Clause::new(segment.reading.as_str(), surface)];
     if let Some(stem) = &segment.stem
-        && let Some(word) = surface.strip_suffix(segment.tail())
+        && let Some(word) = strip_tail(surface, segment.tail())
         && !segment.tail().is_empty()
     {
         forms.push(Clause::new(stem.reading.as_str(), word));
@@ -390,7 +484,7 @@ pub(crate) fn choose(
     let tokens: Vec<_> = chosen.into_iter().map(|token| (token, source)).collect();
     // 登録語などで助詞が分かれば、LLMの変換から求めた語の範囲を引き継ぐ
     let kept = segment.stem.as_ref().and_then(|stem| {
-        let word = surface.strip_suffix(segment.tail())?;
+        let word = strip_tail(surface, segment.tail())?;
         (!word.is_empty()).then(|| Clause::new(stem.reading.as_str(), word))
     });
     *segment = Segment {

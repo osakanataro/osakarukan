@@ -21,7 +21,9 @@ impl Llm for Table {
         count: usize,
         _: Option<Instant>,
     ) -> Result<Option<Vec<String>>> {
-        let found: &[&str] = match reading {
+        let word = reading.trim_end_matches('。');
+        let marks = &reading[word.len()..];
+        let found: &[&str] = match word {
             "かんじをかく" => &["漢字を書く"],
             "かんじを" => &["漢字を", "感じを"],
             "かんじ" => &["漢字", "感じ"],
@@ -29,7 +31,7 @@ impl Llm for Table {
             "かく" => &["書く", "描く"],
             other => &[other],
         };
-        let found = found.iter().take(count).map(|s| s.to_string());
+        let found = found.iter().take(count).map(|s| s.to_string() + marks);
         Ok(Some(found.collect()))
     }
 
@@ -922,4 +924,37 @@ fn a_period_between_digits_becomes_a_decimal_point() {
     assert_eq!(k.press("'5 Enter"), "2.5");
     // カタカナ入力でも同じ
     assert_eq!(k.press("Shift+Hiragana '0.5a. Enter"), "0.5ア。");
+}
+
+#[test]
+fn three_periods_are_converted_to_an_ellipsis() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 変換しなければ、打ったとおりに入る
+    assert_eq!(k.press("'... Enter"), "。。。");
+    k.press("'... Space");
+    assert_eq!(k.shown(), "[…]");
+    k.press("Space");
+    let found: Vec<_> = k.input.view().candidates;
+    let found: Vec<_> = found.iter().map(|c| c.surface.as_str()).collect();
+    assert_eq!(found, ["…", "……", "。。。"]);
+    assert_eq!(k.press("Enter"), "……");
+    // 選んだ形を覚える
+    assert_eq!(k.press("'... Space Enter"), "……");
+
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("'kanji... Space Enter"), "漢字…");
+    assert_eq!(k.press("'...... Space Enter"), "……");
+    assert_eq!(k.press("'/// Space Enter"), "…");
+    assert_eq!(k.press("'kanji.. Space Enter"), "漢字。。");
+    // 語を選ぶと、記号を除いて覚える
+    k.press("'kanji... Space Space");
+    assert_eq!(k.shown(), "[感じ…]");
+    k.press("Enter");
+    assert_eq!(k.press("'kanji Space Enter"), "感じ");
+    let learned = k.learned();
+    assert_eq!(learned.len(), 1);
+    assert_eq!(
+        (learned[0].0.as_str(), learned[0].1.as_str()),
+        ("かんじ", "感じ")
+    );
 }
