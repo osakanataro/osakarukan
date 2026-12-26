@@ -143,7 +143,7 @@ fn typing_one_by_one_gives_the_same_reading_as_the_whole() {
         "kyouhayoitenkidesu.",
         "sakkiittenshi",
         "konnnichiha,annnai",
-        "3.14no10%",
+        "no10%.",
         "xtsu-zz",
     ] {
         let mut k = Keyboard::new(Style::MsIme);
@@ -891,4 +891,35 @@ fn a_usual_continuation_leads_only_in_the_middle_of_a_word() {
     suggested(&mut keyboard);
     assert_eq!(keyboard.press("Tab 2"), "ありが");
     assert!(keyboard.learned().is_empty());
+}
+
+#[test]
+fn a_period_between_digits_becomes_a_decimal_point() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'0.");
+    assert_eq!(k.shown(), "0。");
+    k.press("'0");
+    assert_eq!(k.shown(), "0.0");
+    assert_eq!(k.press("Enter"), "0.0");
+    assert_eq!(
+        k.press("'ver1.2.3desu. Enter"),
+        "ヴぇr1.2.3です。".replace("ヴ", "ゔ")
+    );
+    // 数字に挟まれていなければ「。」のまま
+    assert_eq!(k.press("'1.a.2. Enter"), "1。あ。2。");
+    // 数字を消したら「。」に戻し、間に数字を入れたら小数点にする
+    k.press("'3.1 Backspace");
+    assert_eq!(k.shown(), "3。");
+    k.press("'a Left '5");
+    assert_eq!(k.shown(), "3.5あ");
+    k.press("Escape");
+    k.press("'3.14 Space");
+    assert_eq!(k.press("Enter"), "3.14");
+    // 画面キーボードから「。」が届いたとき
+    k.press("'2");
+    let press = Press::new(Key::Char('。'));
+    k.input.touch(&mut k.engine, press, Vec::new()).unwrap();
+    assert_eq!(k.press("'5 Enter"), "2.5");
+    // カタカナ入力でも同じ
+    assert_eq!(k.press("Shift+Hiragana '0.5a. Enter"), "0.5ア。");
 }

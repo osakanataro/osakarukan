@@ -176,6 +176,8 @@ fn starts_clause(tokens: &[Token], index: usize, length: usize) -> bool {
     let (previous, token) = (&tokens[index - 1], &tokens[index]);
     match (previous.kind, token.kind) {
         (_, Kind::Mark) => false,
+        // 「3.14」のような小数の途中では区切らない
+        (Kind::Mark, Kind::Word) if is_decimal_point(tokens, index - 1) => false,
         (Kind::Mark, _) => true,
         // 「お」「ご」は次の語に付ける
         (Kind::Kana, Kind::Word) => !(is_honorific(previous) && (length == 1)),
@@ -200,6 +202,16 @@ fn starts_clause(tokens: &[Token], index: usize, length: usize) -> bool {
                 && !matches!(token.surface.as_str(), "ん" | "っ" | "ゃ" | "ゅ" | "ょ")
         }
     }
+}
+
+/// `index`の語が、数字に挟まれた小数点か。
+fn is_decimal_point(tokens: &[Token], index: usize) -> bool {
+    let is_digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let before = index.checked_sub(1).and_then(|at| tokens.get(at));
+    let after = tokens.get(index + 1);
+    tokens[index].surface == "."
+        && before.is_some_and(|t| is_digit(t.surface.chars().next_back()))
+        && after.is_some_and(|t| is_digit(t.surface.chars().next()))
 }
 
 fn is_honorific(token: &Token) -> bool {
@@ -330,6 +342,15 @@ pub(crate) mod tests {
         assert_eq!(
             split("はい、そうです。", "はい、そうです。", &words),
             ["はい、/はい、", "そうです。/そうです。"]
+        );
+    }
+
+    #[test]
+    fn a_decimal_number_stays_in_one_clause() {
+        let words = [("たいおん", "体温"), ("ど", "度")];
+        assert_eq!(
+            split("たいおんは36.5ど", "体温は36.5度", &words),
+            ["たいおんは/体温は", "36.5ど/36.5度"]
         );
     }
 

@@ -116,6 +116,8 @@ struct Letter {
     typed: String,
     /// `typed`の1文字ごとの、近くにあったキー。物理キーボードでは空。
     near: Vec<Near>,
+    /// 「。」を打った文字の、「。」としての`shown`。数字に挟まれている間は「.」になる。
+    period: Option<String>,
 }
 
 pub struct Input {
@@ -589,14 +591,36 @@ impl Input {
             } else {
                 reading
             };
+            let shown = self.mode.show(&reading.to_string());
             let letter = Letter {
                 reading,
-                shown: self.mode.show(&reading.to_string()),
+                period: (reading == '。').then(|| shown.clone()),
+                shown,
                 typed: std::mem::take(&mut typed),
                 near: std::mem::take(&mut near),
             };
             self.letters.insert(self.cursor, letter);
             self.cursor += 1;
+        }
+        self.fit_periods();
+    }
+
+    /// 数字に挟まれた「。」を小数点にし、挟まれなくなったら「。」に戻す。
+    fn fit_periods(&mut self) {
+        for index in 0..self.letters.len() {
+            let Some(period) = self.letters[index].period.clone() else {
+                continue;
+            };
+            let is_digit = |at: Option<usize>| {
+                at.and_then(|at| self.letters.get(at))
+                    .is_some_and(|letter| letter.reading.is_ascii_digit())
+            };
+            let is_point = is_digit(index.checked_sub(1)) && is_digit(Some(index + 1));
+            let letter = &mut self.letters[index];
+            (letter.reading, letter.shown) = match is_point {
+                true => ('.', ".".to_string()),
+                false => ('。', period),
+            };
         }
     }
 
@@ -628,6 +652,7 @@ impl Input {
             }
         }
         self.letters.remove(index);
+        self.fit_periods();
     }
 
     /// 打ったキー。打ちかけのローマ字も、その位置に含む。
@@ -931,6 +956,7 @@ impl Input {
                 shown: c.to_string(),
                 typed: c.to_string(),
                 near: Vec::new(),
+                period: None,
             })
             .collect();
         self.cursor = self.letters.len();
