@@ -29,6 +29,8 @@ pub struct Connection {
     private: bool,
     /// `private`のうち、変換プロセスに伝えたもの。つないだ直後は`false`とみなされる。
     told: bool,
+    /// 文字を入れる欄にいるか。
+    focused: bool,
 }
 
 impl Connection {
@@ -48,9 +50,10 @@ impl Connection {
         self.private = private;
     }
 
-    /// 文字を入れる欄にいるかを知らせる。返事を待たず、つながっていなければ何もしない。
+    /// 文字を入れる欄にいるかを知らせる。返事は待たない。つながっていなければ、つながったときに知らせる。
     pub fn tell_focus(&mut self, focused: bool) {
         const SHORT: Duration = Duration::from_millis(50);
+        self.focused = focused;
         let told = |client: &mut Client| client.tell(&Request::Focus(focused), SHORT).is_ok();
         if self.client.as_mut().is_some_and(|client| !told(client)) {
             self.client = None;
@@ -77,6 +80,9 @@ impl Connection {
         self.client = Client::connect().ok();
         self.told = false;
         if self.client.is_some() {
+            if self.focused {
+                self.tell_focus(true);
+            }
             return;
         }
         self.failed = Some(Instant::now());

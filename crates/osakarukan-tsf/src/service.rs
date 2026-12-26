@@ -15,7 +15,7 @@ use windows::Win32::UI::TextServices::{
     ITfDocumentMgr, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr, ITfSource,
     ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx,
     ITfTextInputProcessorEx_Impl, ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl,
-    TS_SS_TRANSITORY,
+    TS_SS_NOHIDDENTEXT, TS_SS_TRANSITORY,
 };
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
@@ -97,9 +97,10 @@ impl State {
             let Ok(context) = document.GetTop() else {
                 return false;
             };
-            let is_old = context
-                .GetStatus()
-                .is_ok_and(|status| status.dwStaticFlags & TS_SS_TRANSITORY != 0);
+            // Chromiumの欄も「一時的」とするが、隠れた文字がないことも示す
+            let is_old = context.GetStatus().is_ok_and(|status| {
+                status.dwStaticFlags & (TS_SS_TRANSITORY | TS_SS_NOHIDDENTEXT) == TS_SS_TRANSITORY
+            });
             !is_old && !is_disabled(&context)
         });
         self.connection.borrow_mut().tell_focus(is_field);
@@ -316,8 +317,14 @@ impl ITfTextInputProcessor_Impl for TextService_Impl {
 impl ITfTextInputProcessorEx_Impl for TextService_Impl {
     fn ActivateEx(&self, manager: Ref<ITfThreadMgr>, client: u32, _: u32) -> Result<()> {
         guard(|| {
-            self.activate(manager.ok()?, client)
-                .inspect_err(|_| self.deactivate())
+            let manager = manager.ok()?;
+            self.activate(manager, client)
+                .inspect_err(|_| self.deactivate())?;
+            // 動き出す前から欄にいたときは、移った知らせが来ない
+            if unsafe { manager.IsThreadFocus() }.is_ok_and(|is| is.as_bool()) {
+                self.tell_focus(unsafe { manager.GetFocus() }.ok().as_ref());
+            }
+            Ok(())
         })
     }
 }

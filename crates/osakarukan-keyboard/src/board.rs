@@ -122,6 +122,10 @@ impl Board {
     }
 
     pub fn resize(&mut self, size: Size) {
+        // 置き直しただけなら、押している途中のキーを取り消さない
+        if self.size == size {
+            return;
+        }
         self.release();
         self.size = size;
         self.arrange();
@@ -472,6 +476,15 @@ mod tests {
         let l = hand.center("l");
         hand.board.moved(l, 1, hand.now);
         assert_eq!(hand.board.up(l, 1, hand.now).unwrap().name, "l");
+    }
+
+    #[test]
+    fn placing_again_does_not_cancel_a_key() {
+        let mut hand = Hand::new(true);
+        hand.down("k", 1);
+        hand.board.resize(hand.board.size);
+        let k = hand.center("k");
+        assert_eq!(hand.board.up(k, 1, hand.now).unwrap().name, "k");
     }
 
     #[test]

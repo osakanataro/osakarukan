@@ -13,6 +13,13 @@ pub mod pipe;
 /// 1件の大きさの上限。壊れた長さを読んで、大量のメモリーを確保しないようにする。
 const MAX_BYTES: usize = 1 << 20;
 
+/// 画面キーボードが、配列にない文字の代わりに送るキー。文字は先に`Request::Near`で伝える。
+///
+/// 文字のまま送ると、アプリによっては、IMEを通らずに未確定の文字より先に入る。
+pub const STAND_IN: &str = "StandIn";
+/// 上のキーの仮想キーコード。どのキーにも割り当てられていない。
+pub const STAND_IN_CODE: u16 = 0xE8;
+
 /// DLLから変換プロセスへの依頼。キーは`Ctrl+Left`や`a`のような名前で表す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {

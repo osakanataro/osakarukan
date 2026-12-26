@@ -39,8 +39,7 @@ impl SoftKey {
 
     /// 文字を打つキーなら、その文字。
     pub fn character(&self) -> Option<char> {
-        let mut chars = self.name.chars();
-        chars.next().filter(|_| chars.next().is_none())
+        character(&self.name)
     }
 
     /// 隣のキーと押し間違えたときに、直した語を探すキー。大文字は英単語なので除く。
@@ -48,6 +47,12 @@ impl SoftKey {
         self.character()
             .filter(|c| c.is_ascii_lowercase() || *c == '-')
     }
+}
+
+/// 文字を打つキーの名前なら、その文字。
+pub fn character(name: &str) -> Option<char> {
+    let mut chars = name.chars();
+    chars.next().filter(|_| chars.next().is_none())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

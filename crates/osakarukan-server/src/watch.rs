@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use osakarukan_ipc::{Glance, Request, Screen};
+use osakarukan_ipc::{Glance, Request, STAND_IN, Screen};
 
 /// 画面キーボードで触れたキー。同じキーが、この後すぐにDLLから届く。
 pub struct Hint {
@@ -15,15 +15,26 @@ pub struct Hint {
 }
 
 impl Hint {
-    /// DLLから届いたキーに、触れた場所の近くのキーを添える。
-    pub fn apply(hint: &mut Option<Self>, key: String) -> Request {
+    /// DLLから届いたキーに、触れた場所の近くのキーを添える。代わりのキーは、元の文字に戻す。
+    pub fn apply(hint: &mut Option<Self>, request: Request) -> Request {
         const FRESH: Duration = Duration::from_secs(1);
-        match hint.take() {
-            Some(hint) if hint.key == key && hint.since.elapsed() < FRESH => Request::Touch {
-                key,
-                near: hint.near,
+        let fits = |hint: &Self, key: &str| {
+            (hint.key == key || key == STAND_IN) && hint.since.elapsed() < FRESH
+        };
+        match request {
+            // この後に`Press`が来るので、まだ使わない
+            Request::Test(key) => match hint {
+                Some(hint) if fits(hint, &key) => Request::Test(hint.key.clone()),
+                _ => Request::Test(key),
             },
-            _ => Request::Press(key),
+            Request::Press(key) => match hint.take() {
+                Some(hint) if fits(&hint, &key) => Request::Touch {
+                    key: hint.key,
+                    near: hint.near,
+                },
+                _ => Request::Press(key),
+            },
+            request => request,
         }
     }
 }
@@ -159,16 +170,22 @@ mod tests {
         };
         let now = Instant::now();
         let mut fresh = hint(now);
-        let touched = Hint::apply(&mut fresh, "t".into());
+        let press = |key: &str| Request::Press(key.into());
+        let touched = Hint::apply(&mut fresh, press("t"));
         assert!(matches!(touched, Request::Touch { near, .. } if near == [('r', 100)]));
         assert!(fresh.is_none());
         assert!(matches!(
-            Hint::apply(&mut hint(now), "y".into()),
+            Hint::apply(&mut hint(now), press("y")),
             Request::Press(_)
         ));
+        let mut stand_in = hint(now);
+        let tested = Hint::apply(&mut stand_in, Request::Test(STAND_IN.into()));
+        assert!(matches!(tested, Request::Test(key) if key == "t"));
+        let pressed = Hint::apply(&mut stand_in, press(STAND_IN));
+        assert!(matches!(pressed, Request::Touch { key, .. } if key == "t"));
         if let Some(old) = now.checked_sub(Duration::from_secs(5)) {
             assert!(matches!(
-                Hint::apply(&mut hint(old), "t".into()),
+                Hint::apply(&mut hint(old), press("t")),
                 Request::Press(_)
             ));
         }

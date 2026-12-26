@@ -188,6 +188,18 @@ class SoftKeyboardTest {
     }
 
     @Test
+    fun holdingWorksWhileTheFingerTrembles() {
+        val at = center("t")
+        touch(MotionEvent.ACTION_DOWN, at)
+        repeat(100) {
+            pass(5)
+            touch(MotionEvent.ACTION_MOVE, at.first + it % 2 to at.second)
+        }
+        touch(MotionEvent.ACTION_UP, at)
+        assertEquals(listOf("5"), typed)
+    }
+
+    @Test
     fun slidingToTheNextKeyTypesOnlyThatKey() {
         touch(MotionEvent.ACTION_DOWN, center("s"))
         touch(MotionEvent.ACTION_MOVE, center("d"))

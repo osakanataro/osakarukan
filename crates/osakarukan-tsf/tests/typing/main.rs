@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME};
-use osakarukan_ipc::{Glance, Manage, Preferences, Report};
+use osakarukan_ipc::{Glance, Manage, Preferences, Report, Request, STAND_IN_CODE};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
@@ -549,6 +549,15 @@ fn types_into_an_application_without_registration() {
     // キーのない文字は、文字のまま送られてくる
     assert!(app.code(0x300C << 16 | 0xE7));
     assert!(app.text().ends_with('「'), "{}", app.text());
+    // 打っている途中では、代わりのキーで届く
+    let near = Request::Near {
+        key: "」".into(),
+        near: Vec::new(),
+    };
+    let mut keyboard = Client::connect().unwrap();
+    keyboard.request(&near, Duration::from_secs(1)).unwrap();
+    assert!(app.code(STAND_IN_CODE.into()));
+    assert!(app.text().ends_with("「」"), "{}", app.text());
     while app.key(ESCAPE) {}
 
     // 入力が禁止された欄では、何もしない

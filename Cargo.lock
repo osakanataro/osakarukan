@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-android"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "jni",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-cli"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "osakarukan-core",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "karukan-engine",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-dict"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "karukan-engine",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-host"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "osakarukan-core",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-ipc"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-keyboard"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "osakarukan-ipc",
  "tempfile",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-server"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "osakarukan-core",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-settings"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "osakarukan-ipc",
  "tempfile",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "osakarukan-tsf"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "osakarukan-ipc",
  "windows",

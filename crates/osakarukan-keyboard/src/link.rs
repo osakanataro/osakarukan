@@ -34,8 +34,8 @@ pub struct Link {
 }
 
 impl Link {
-    /// 次に打つキーについて伝える。伝えられなくても、キーは打てる。
-    pub fn near(&mut self, key: &str, near: Vec<(char, u32)>) {
+    /// 次に打つキーについて伝える。伝えられなければ`false`。それでもキーは打てる。
+    pub fn near(&mut self, key: &str, near: Vec<(char, u32)>) -> bool {
         const TIMEOUT: Duration = Duration::from_millis(100);
         if self.client.is_none() && self.failed.is_none_or(|time| time.elapsed() > RETRY) {
             self.client = Client::connect().ok();
@@ -52,5 +52,6 @@ impl Link {
             self.client = None;
             self.failed = Some(Instant::now());
         }
+        told
     }
 }

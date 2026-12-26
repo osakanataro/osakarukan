@@ -170,10 +170,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     }
                 };
                 let is_press = matches!(request, Request::Press(_));
-                let request = match request {
-                    Request::Press(key) => Hint::apply(&mut hint, key),
-                    request => request,
-                };
+                let request = Hint::apply(&mut hint, request);
                 let answer = answer(engine, input, &request);
                 watchers.show(id, &answer.screen);
                 let _ = reply.send(answer);

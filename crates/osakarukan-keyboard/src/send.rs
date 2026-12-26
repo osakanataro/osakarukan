@@ -1,5 +1,6 @@
 //! キーを、Windowsのキー入力として前面のアプリに送る。
 
+use osakarukan_ipc::{STAND_IN, STAND_IN_CODE};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -37,25 +38,32 @@ fn special(name: &str) -> Option<VIRTUAL_KEY> {
         "Tab" => VK_TAB,
         "ImeOn" => VK_IME_ON,
         "ImeOff" => VK_IME_OFF,
+        STAND_IN => VIRTUAL_KEY(STAND_IN_CODE),
         _ => return None,
     })
 }
 
-/// 前面のアプリの配列にある文字はそのキーで、ない文字は文字のまま送る。
-fn character(c: char) -> Vec<INPUT> {
-    let mut units = [0; 2];
-    let units = c.encode_utf16(&mut units);
+/// 前面のアプリの配列で`c`を打つキーと、Shiftが要るか。
+pub fn key_of(c: char) -> Option<(VIRTUAL_KEY, bool)> {
+    if !c.is_ascii() {
+        return None;
+    }
     let found = unsafe {
         let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
-        VkKeyScanExW(units[0], GetKeyboardLayout(thread))
+        VkKeyScanExW(c as u16, GetKeyboardLayout(thread))
     };
     let (key, shift) = (found as u16 & 0xFF, (found >> 8) & 0xFF);
-    if c.is_ascii() && found != -1 && shift <= 1 {
-        return stroke(VIRTUAL_KEY(key), shift == 1);
+    (found != -1 && shift <= 1).then_some((VIRTUAL_KEY(key), shift == 1))
+}
+
+/// 配列にない文字は、文字のまま送る。
+fn character(c: char) -> Vec<INPUT> {
+    if let Some((key, shift)) = key_of(c) {
+        return stroke(key, shift);
     }
     let unit = |unit, up| input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | up);
-    let units = units.iter();
-    units
+    c.encode_utf16(&mut [0; 2])
+        .iter()
         .flat_map(|code| [unit(*code, NONE), unit(*code, KEYEVENTF_KEYUP)])
         .collect()
 }

@@ -795,3 +795,18 @@ fn recorded_slips_do_not_change_the_candidates() {
     assert_eq!(k.slips(), ["g>u>i 3"]);
     assert_eq!(shown(&mut k), before);
 }
+
+#[test]
+fn symbols_from_the_screen_keyboard_keep_their_place() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    keyboard.press("'a");
+    for c in ['「', '〜'] {
+        let press = Press::new(Key::Char(c));
+        let response = keyboard
+            .input
+            .touch(&mut keyboard.engine, press, Vec::new());
+        assert!(response.unwrap().consumed);
+    }
+    keyboard.press("'i");
+    assert_eq!(keyboard.press("Enter"), "あ「〜い");
+}

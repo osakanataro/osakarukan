@@ -6,17 +6,18 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::TEST_NAME;
-use osakarukan_ipc::{Glance, Screen};
+use osakarukan_ipc::{Glance, STAND_IN, Screen};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
-    ScreenToClient,
+    ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
@@ -26,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Result, w};
 
 use crate::board::{Area, Board, Size, Typed};
-use crate::keys::{Look, MODE, SHIFT, Shift};
+use crate::keys::{Look, MODE, SHIFT, Shift, character};
 use crate::link::{self, Link};
 use crate::paint::{Canvas, Colors, text_width};
 use crate::send;
@@ -482,6 +483,10 @@ impl App {
                     self.touch_button(message, pointer, point(long));
                 }
             }
+            // 出した直後に触れると、マウスの操作として届くことがある
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
+                self.touch_as_mouse(window, message, long)
+            }
             WM_POINTERCAPTURECHANGED => {
                 let mut state = self.state.borrow_mut();
                 state.cancel();
@@ -514,6 +519,31 @@ impl App {
         let _ = unsafe { InvalidateRect(Some(self.main), None, false) };
     }
 
+    fn touch_as_mouse(&self, window: HWND, message: u32, long: LPARAM) {
+        // 普通のタッチやマウスには使われない番号
+        const MOUSE: u32 = u32::MAX;
+        let message = match message {
+            WM_LBUTTONDOWN => WM_POINTERDOWN,
+            WM_LBUTTONUP => WM_POINTERUP,
+            _ => WM_POINTERUPDATE,
+        };
+        let mut at = point(long);
+        unsafe {
+            let _ = ClientToScreen(window, &mut at);
+            // ウィンドウの外で離しても届くようにする
+            if message == WM_POINTERDOWN {
+                SetCapture(window);
+            } else if message == WM_POINTERUP {
+                let _ = ReleaseCapture();
+            }
+        }
+        if window == self.main {
+            self.touch(message, MOUSE, at);
+        } else {
+            self.touch_button(message, MOUSE, at);
+        }
+    }
+
     fn touch(&self, message: u32, pointer: u32, mut at: POINT) {
         let _ = unsafe { ScreenToClient(self.main, &mut at) };
         let (at, now) = ((at.x as f32, at.y as f32), Instant::now());
@@ -543,16 +573,27 @@ impl App {
     /// キーを送り、長押しの時計を合わせ、描き直す。
     fn after(&self, typed: Vec<Typed>) {
         let mut state = self.state.borrow_mut();
-        let is_on = state.board.look().is_on;
+        let Look {
+            is_on,
+            is_composing,
+            ..
+        } = *state.board.look();
         for key in typed {
             if key.name == MODE {
                 send::press(if is_on { "ImeOff" } else { "ImeOn" });
                 continue;
             }
-            if is_on && !key.near.is_empty() {
-                state.link.near(&key.name, key.near);
-            }
-            send::press(&key.name);
+            // 未確定の文字の途中にも入るように、必ずIMEに届くキーで送る
+            let is_unusual = character(&key.name).is_some_and(|c| send::key_of(c).is_none());
+            let needs_ime = is_composing && is_unusual;
+            let is_told = is_on
+                && (needs_ime || !key.near.is_empty())
+                && state.link.near(&key.name, key.near);
+            send::press(if needs_ime && is_told {
+                STAND_IN
+            } else {
+                &key.name
+            });
         }
         let due = state.board.due();
         // 指が動くたびに合わせ直すと、いつまでも鳴らない
@@ -668,15 +709,28 @@ impl App {
         // 拡大率は、置いた先の画面で決まる
         let move_to = |area: &RECT| unsafe {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
+            let mut now = RECT::default();
+            let _ = GetWindowRect(self.main, &mut now);
+            if now == *area {
+                return (width, height);
+            }
             let flags = SWP_NOACTIVATE;
             let top = Some(HWND_TOPMOST);
             let _ = SetWindowPos(self.main, top, area.left, area.top, width, height, flags);
             (width, height)
         };
-        move_to(&RECT {
-            top: whole.bottom - 1,
-            ..whole
-        });
+        // 出ている間に動かすと、その瞬間に触れた指が外れる
+        let is_there = unsafe {
+            IsWindowVisible(self.main).as_bool()
+                && MonitorFromWindow(self.main, MONITOR_DEFAULTTOPRIMARY)
+                    == MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
+        };
+        if !is_there {
+            move_to(&RECT {
+                top: whole.bottom - 1,
+                ..whole
+            });
+        }
         let scale = unsafe { GetDpiForWindow(self.main) }.max(96) as f32 / 96.0;
         let limit = (whole.bottom - whole.top) as f32 * MAX_SCREEN / 4.0;
         let row = (ROW * scale).min(limit);

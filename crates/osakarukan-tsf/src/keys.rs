@@ -1,5 +1,6 @@
 //! Windowsのキーの番号を、変換プロセスに送る名前にする。
 
+use osakarukan_ipc::{STAND_IN, STAND_IN_CODE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, MAPVK_VK_TO_VSC, MapVirtualKeyExW,
     ToUnicodeEx, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_CONVERT, VK_DELETE, VK_DOWN, VK_END,
@@ -29,6 +30,9 @@ pub fn name(key: usize) -> Option<String> {
     }
     if is_zenkaku {
         return Some("Zenkaku".into());
+    }
+    if key == STAND_IN_CODE {
+        return Some(STAND_IN.into());
     }
     if key == VK_PACKET.0 {
         let c = char::from_u32(sent.into())?;
