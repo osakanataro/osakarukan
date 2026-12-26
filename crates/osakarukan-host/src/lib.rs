@@ -11,7 +11,9 @@ use osakarukan_core::keymap::{Press, State};
 use osakarukan_ipc::{Again, Item, Part, Reply, Request, Screen};
 
 /// 1つの入力先からの依頼を処理する。設定の依頼は`Store::answer`で扱う。
-pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Reply {
+///
+/// `marks`なら、候補のうち学習した語に印を付ける。
+pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: bool) -> Reply {
     let mut reply = Reply::default();
     match request {
         Request::Test(key) => {
@@ -55,12 +57,12 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request) -> Repl
         // 変換プロセスと`Store::answer`で扱う
         Request::Manage(_) | Request::Focus(_) | Request::Near { .. } | Request::Watch => {}
     }
-    reply.screen = screen(input);
+    reply.screen = screen(input, marks);
     reply
 }
 
 /// 画面に出すもの。
-pub fn screen(input: &Input) -> Screen {
+pub fn screen(input: &Input, marks: bool) -> Screen {
     let view = input.view();
     let page = view.selected.unwrap_or(0) / PAGE;
     Screen {
@@ -82,7 +84,7 @@ pub fn screen(input: &Input) -> Screen {
             .skip(page * PAGE)
             .take(PAGE)
             .map(|item| Item {
-                learned: item.source == Source::Learned,
+                learned: marks && item.source == Source::Learned,
                 text: item.surface,
             })
             .collect(),

@@ -71,7 +71,7 @@ impl Engine {
             &extra,
             &dictionary,
         )?;
-        Ok(sentence::ellipsis_candidates(&segment.reading, found))
+        Ok(sentence::add_symbols(segment, found))
     }
 
     /// `index`番目の文節を、選んだ候補にする。

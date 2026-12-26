@@ -171,7 +171,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 };
                 let is_press = matches!(request, Request::Press(_));
                 let request = Hint::apply(&mut hint, request);
-                let answer = answer(engine, input, &request);
+                let answer = answer(engine, input, &request, store.marks());
                 // 予測だけを先に見せると、変換を加えたときに並びがずれて、押し間違える
                 let is_typing = is_press && answer.screen.is_typing();
                 if !is_typing {
@@ -181,7 +181,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 if is_typing {
                     let _ = input.prepare_suggestion(engine);
                     input.suggest(engine);
-                    watchers.show(id, &screen(input));
+                    watchers.show(id, &screen(input, store.marks()));
                 }
                 if is_press {
                     // 次のキーが来るまでの間に、変換を進めておく
@@ -197,7 +197,10 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 }
             }
             Ok(Event::Focus(id, focused)) => {
-                let screen = inputs.get(&id).map(screen).unwrap_or_default();
+                let screen = inputs
+                    .get(&id)
+                    .map(|input| screen(input, store.marks()))
+                    .unwrap_or_default();
                 watchers.focus(id, focused, screen);
             }
             Ok(Event::Near(next)) => hint = Some(next),

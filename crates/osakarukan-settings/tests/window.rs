@@ -295,11 +295,13 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(screen.send(103, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(105, BM_GETCHECK, 0), 0);
     screen.save("general.bmp");
+    assert_eq!(screen.send(107, BM_GETCHECK, 0), 0);
     screen.click(102);
     screen.click(103);
     screen.click(105);
+    screen.click(107);
     let now = status(&mut client).preferences;
-    assert!(!now.prediction && !now.learning && now.correction);
+    assert!(!now.prediction && !now.learning && now.correction && now.marks);
     // 画面キーボードは、オンにすると動き出し、オフにすると終わる
     assert_eq!(screen.send(106, BM_GETCHECK, 0), 0);
     let class = std::env::var(TEST_NAME).unwrap();
@@ -324,7 +326,7 @@ fn settings_can_be_changed_from_the_window() {
     let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
     assert_eq!(
         saved,
-        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\n"
+        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\nmarks=on\n"
     );
 
     // 打ち直し：一覧と、種類ごとの回数

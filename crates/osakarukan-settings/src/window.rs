@@ -50,6 +50,7 @@ const LEARNING: u16 = 103;
 const LICENSES: u16 = 104;
 const CORRECTION: u16 = 105;
 const KEYBOARD: u16 = 106;
+const MARKS: u16 = 107;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -287,19 +288,24 @@ impl Window {
             (49, 220, 530, 40),
         )?;
         check(
+            MARKS,
+            "候補のうち、学習した語に印を付ける",
+            (30, 258, 540, 24),
+        )?;
+        check(
             KEYBOARD,
             "タッチしたときに画面キーボードを出す",
-            (30, 264, 540, 24),
+            (30, 292, 540, 24),
         )?;
         label(
             0,
             "Windowsのタッチ キーボードも出るときは、Windowsの設定で出ないようにしてください。",
-            (49, 290, 530, 40),
+            (49, 318, 530, 40),
         )?;
         label(
             0,
             "変更は、すぐにすべてのアプリに反映されます。",
-            (30, 340, 540, 20),
+            (30, 358, 540, 20),
         )?;
         button(0, LICENSES, "ライセンス...", (485, 384, 110, 28))?;
 
@@ -596,7 +602,7 @@ impl Window {
         }
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
-        for id in [STYLE, PREDICTION, CORRECTION, LEARNING, KEYBOARD] {
+        for id in [STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
         if let Some(Status { preferences, .. }) = status {
@@ -607,6 +613,7 @@ impl Window {
                 (CORRECTION, preferences.correction),
                 (LEARNING, preferences.learning),
                 (KEYBOARD, preferences.keyboard),
+                (MARKS, preferences.marks),
             ] {
                 let check = if on { BST_CHECKED } else { BST_UNCHECKED };
                 send(self.control(id), BM_SETCHECK, check.0 as usize, 0);
@@ -623,6 +630,7 @@ impl Window {
             prediction: is_on(PREDICTION),
             correction: is_on(CORRECTION),
             keyboard: is_on(KEYBOARD),
+            marks: is_on(MARKS),
         };
         self.say("");
         let report = self.ask(Manage::Set(preferences));
@@ -781,7 +789,7 @@ impl Window {
     fn command(&self, id: u16, code: u32) {
         match (id, code) {
             (STYLE, CBN_SELCHANGE)
-            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD, BN_CLICKED) => self.set(),
+            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD | MARKS, BN_CLICKED) => self.set(),
             (SEARCH, EN_CHANGE) => {
                 self.say("");
                 self.load_learned();

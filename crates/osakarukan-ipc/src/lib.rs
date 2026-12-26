@@ -120,6 +120,9 @@ pub struct Preferences {
     /// タッチしたときに画面キーボードを出す。Windows版だけの設定。
     #[serde(default)]
     pub keyboard: bool,
+    /// 候補のうち、学習した語に印を付ける。
+    #[serde(default)]
+    pub marks: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,7 +242,7 @@ pub struct Part {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub text: String,
-    /// 学習による候補。印を付けて表示する。
+    /// 学習による候補で、印を付けて表示する。印を付けない設定では、いつも`false`。
     pub learned: bool,
 }
 

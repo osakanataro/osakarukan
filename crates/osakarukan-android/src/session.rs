@@ -44,11 +44,12 @@ impl Session {
                 serde_json::to_string(&answer)
             }
             request => {
+                let marks = self.store.marks();
                 let input = self
                     .inputs
                     .get_mut(&INPUT)
                     .context("入力の状態がありません")?;
-                serde_json::to_string(&answer(&mut self.engine, input, &request))
+                serde_json::to_string(&answer(&mut self.engine, input, &request, marks))
             }
         };
         Ok(reply?)

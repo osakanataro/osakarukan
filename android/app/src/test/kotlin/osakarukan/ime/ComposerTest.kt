@@ -167,6 +167,15 @@ class ComposerTest {
         type("kanji")
         composer.press("Space")
         assertEquals(second, composing)
+
+        // 学習した語の印は、設定でオンにしたときだけ付く
+        composer.press("Space")
+        assertTrue(screen!!.candidates.none { it.learned })
+        repeat(3) { composer.press("Escape") }
+        manage(Protocol.set(Preferences("ms-ime", learning = true, prediction = true, marks = true)))
+        type("kanji")
+        repeat(2) { composer.press("Space") }
+        assertEquals(listOf(second), screen!!.candidates.filter { it.learned }.map { it.text })
     }
 
     @Test

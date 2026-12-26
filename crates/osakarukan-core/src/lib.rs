@@ -27,6 +27,7 @@ mod reading;
 pub mod revision;
 pub mod sentence;
 pub mod settings;
+mod symbol;
 pub mod touch;
 pub mod user_dictionary;
 

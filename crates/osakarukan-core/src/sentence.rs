@@ -6,7 +6,7 @@ use crate::align::{Kind, Token, align, clauses};
 use crate::dictionary::Dictionary;
 use crate::learning::{Clause, Learning};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Extra, Source};
+use crate::{Candidate, Extra, Source, symbol};
 
 /// 文の中で置き換える語の、読みの最小の長さ。1文字では誤って当たりやすい。
 const MIN_CHARS: usize = 2;
@@ -386,14 +386,23 @@ fn with_ellipsis(mut segment: Segment) -> Segment {
     segment
 }
 
+/// 文節の候補に、記号を加える。「ほしを」なら「★を」にする。
+pub(crate) fn add_symbols(segment: &Segment, found: Vec<Candidate>) -> Vec<Candidate> {
+    let short = ellipsis(&segment.reading);
+    if short != segment.reading {
+        return ellipsis_candidates(&segment.reading, &short, found);
+    }
+    let word = segment
+        .stem
+        .as_ref()
+        .map_or(&segment.reading, |stem| &stem.reading);
+    symbol::add(word, segment.tail(), found)
+}
+
 /// 「。。。」を含む文節の候補を、「…」の形にそろえる。「……」と元の形も選べるようにする。
 ///
 /// 先頭は今の表記なので、変えない。
-pub(crate) fn ellipsis_candidates(reading: &str, found: Vec<Candidate>) -> Vec<Candidate> {
-    let short = ellipsis(reading);
-    if short == reading {
-        return found;
-    }
+fn ellipsis_candidates(reading: &str, short: &str, found: Vec<Candidate>) -> Vec<Candidate> {
     let mut found = found.into_iter();
     let Some(shown) = found.next() else {
         return Vec::new();
@@ -449,6 +458,7 @@ pub(crate) fn lessons(segments: &[Segment]) -> Vec<Clause> {
         .iter()
         .filter(|s| s.chosen || s.source == Source::Learned)
         .map(Segment::lesson)
+        .filter(|word| !symbol::is_symbol_for_word(&word.reading, &word.surface))
         .collect()
 }
 

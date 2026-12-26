@@ -43,6 +43,8 @@ internal data class Preferences(
     val prediction: Boolean,
     /** 物理キーボードでも、隣のキーの打ち間違いを補う。 */
     val correction: Boolean = false,
+    /** 候補のうち、学習した語に印を付ける。 */
+    val marks: Boolean = false,
 )
 
 /** 一覧の先頭。[total]は、届かなかった分も含む件数。 */
@@ -133,6 +135,7 @@ internal object Protocol {
             .put("learning", preferences.learning)
             .put("prediction", preferences.prediction)
             .put("correction", preferences.correction)
+            .put("marks", preferences.marks)
         return manage("Set", values)
     }
 
@@ -215,6 +218,7 @@ internal object Protocol {
             learning = values.getBoolean("learning"),
             prediction = values.getBoolean("prediction"),
             correction = values.getBoolean("correction"),
+            marks = values.getBoolean("marks"),
         )
     }
 }

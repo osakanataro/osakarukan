@@ -18,6 +18,8 @@ pub struct Settings {
     pub correction: bool,
     /// タッチしたときに画面キーボードを出す。Windows版だけで使う。
     pub keyboard: bool,
+    /// 候補のうち、学習した語に印を付ける。
+    pub marks: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             prediction: true,
             correction: false,
             keyboard: false,
+            marks: false,
         }
     }
 }
@@ -60,18 +63,20 @@ impl Settings {
             prediction: find("prediction") != Some("off"),
             correction: find("correction") == Some("on"),
             keyboard: find("keyboard") == Some("on"),
+            marks: find("marks") == Some("on"),
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         let switch = |on| if on { "on" } else { "off" };
         let text = format!(
-            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\n",
+            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\nmarks={}\n",
             self.style.name(),
             switch(self.learning),
             switch(self.prediction),
             switch(self.correction),
             switch(self.keyboard),
+            switch(self.marks),
         );
         file::replace(path, &[text.as_bytes()]).context("設定を保存できません")
     }
@@ -93,6 +98,7 @@ mod tests {
                 prediction: false,
                 correction: true,
                 keyboard: true,
+                marks: true,
             };
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path), settings);

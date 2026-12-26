@@ -52,6 +52,11 @@ impl Store {
         self.settings.keyboard
     }
 
+    /// 候補のうち、学習した語に印を付けるか。
+    pub fn marks(&self) -> bool {
+        self.settings.marks
+    }
+
     fn learning(&self) -> PathBuf {
         self.folder.join("learning.dat")
     }
@@ -93,6 +98,7 @@ impl Store {
                     prediction: preferences.prediction,
                     correction: preferences.correction,
                     keyboard: preferences.keyboard,
+                    marks: preferences.marks,
                 };
                 settings.save(&self.folder.join("settings.txt"))?;
                 for input in inputs.values_mut() {
@@ -173,6 +179,7 @@ impl Store {
                 prediction: self.settings.prediction,
                 correction: self.settings.correction,
                 keyboard: self.settings.keyboard,
+                marks: self.settings.marks,
             },
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),

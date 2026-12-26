@@ -92,6 +92,7 @@ fn readings_are_found_for_selected_text() {
             prediction: true,
             correction: false,
             keyboard: false,
+            marks: false,
         };
         let mut settings = Client::connect().unwrap();
         settings

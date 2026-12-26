@@ -958,3 +958,15 @@ fn three_periods_are_converted_to_an_ellipsis() {
         ("かんじ", "感じ")
     );
 }
+
+#[test]
+fn symbols_are_chosen_by_name_without_being_learned() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'hosi Space Space");
+    let found = k.input.view().candidates;
+    let number = 1 + found.iter().position(|c| c.surface == "★").unwrap();
+    k.press(&format!("'{number}"));
+    assert_eq!(k.press("Enter"), "★");
+    assert!(k.learned().is_empty());
+    assert_eq!(k.press("'hosi Space Enter"), "ほし");
+}

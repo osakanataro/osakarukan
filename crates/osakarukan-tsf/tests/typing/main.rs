@@ -528,6 +528,7 @@ fn types_into_an_application_without_registration() {
             prediction: true,
             correction: false,
             keyboard: false,
+            marks: false,
         };
         let request = Manage::Set(preferences);
         let mut client = Client::connect().unwrap();
