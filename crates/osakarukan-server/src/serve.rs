@@ -173,6 +173,8 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
     let mut inputs: HashMap<u64, Input> = HashMap::new();
     let mut watchers = Watchers::new(store.keyboard());
     let mut hints = Hints::default();
+    // 次のキーがまだ届いていなければ、変換を進める入力先
+    let mut due: Option<u64> = None;
     // 手が空いたら、候補を前もって求める入力先
     let mut ahead: Option<u64> = None;
     limit_following(engine, store);
@@ -180,7 +182,9 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
         start_keyboard();
     }
     loop {
-        let wait = if ahead.is_some() {
+        let wait = if due.is_some() {
+            Duration::ZERO
+        } else if ahead.is_some() {
             AHEAD_AFTER
         } else {
             SAVE_AFTER
@@ -197,20 +201,15 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 let request = hints.apply(request);
                 let answer = answer(engine, input, &request, store.marks());
                 // 予測だけを先に見せると、変換を加えたときに並びがずれて、押し間違える
-                let is_typing = is_press && answer.screen.is_typing();
-                if !is_typing {
+                if is_press {
+                    watchers.select(id);
+                }
+                if !(is_press && answer.screen.is_typing()) {
                     watchers.show(id, &answer.screen);
                 }
                 let _ = reply.send(answer);
-                if is_typing {
-                    let _ = input.prepare_suggestion(engine);
-                    input.suggest(engine);
-                    watchers.show(id, &screen(input, store.marks()));
-                }
                 if is_press {
-                    // 次のキーが来るまでの間に、変換を進めておく
-                    let _ = input.prepare(engine);
-                    ahead = input.can_prepare_candidates().then_some(id);
+                    (due, ahead) = (Some(id), None);
                 }
             }
             Ok(Event::Manage(request, answer)) => {
@@ -235,6 +234,20 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
             Ok(Event::Closed(id)) => {
                 watchers.focus(id, false, Default::default());
                 inputs.remove(&id);
+            }
+            Err(RecvTimeoutError::Timeout) if due.is_some() => {
+                let Some(id) = due.take() else { continue };
+                let Some(input) = inputs.get_mut(&id) else {
+                    continue;
+                };
+                if screen(input, store.marks()).is_typing() {
+                    let _ = input.prepare_suggestion(engine);
+                    input.suggest(engine);
+                    watchers.show(id, &screen(input, store.marks()));
+                }
+                // 次のキーが来るまでの間に、変換を進めておく
+                let _ = input.prepare(engine);
+                ahead = input.can_prepare_candidates().then_some(id);
             }
             Err(RecvTimeoutError::Timeout) if ahead.is_some() => {
                 if let Some(input) = ahead.take().and_then(|id| inputs.get_mut(&id)) {

@@ -38,21 +38,24 @@ use windows::Win32::System::Pipes::{
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT, PeekNamedPipe,
 };
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemServices::{
-    SECURITY_MANDATORY_MEDIUM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
+    SECURITY_MANDATORY_MEDIUM_RID, SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken,
     OpenThreadToken, WaitForSingleObject,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use crate::{Answer, Glance, Manage, Reply, Request, encode, read};
 
 const BUFFER: u32 = 64 * 1024;
 /// 普通のアプリの整合性レベル。
 const MEDIUM: u32 = SECURITY_MANDATORY_MEDIUM_RID as u32;
+/// Windows自身の整合性レベル。
+const SYSTEM: u32 = SECURITY_MANDATORY_SYSTEM_RID as u32;
 
 /// テストのときだけ指定する環境変数。パイプの名前の後ろに付ける。
 pub const TEST_NAME: &str = "OSAKARUKAN_TEST_PIPE";
@@ -121,10 +124,40 @@ pub fn may_start_server() -> bool {
         let mut value = [0; 4];
         token_information(class, &mut value).map(|()| value != [0; 4])
     };
-    matches!(
-        (is_set(TokenElevation), is_set(TokenIsAppContainer)),
-        (Ok(false), Ok(false))
-    )
+    match (is_set(TokenElevation), is_set(TokenIsAppContainer)) {
+        (Ok(false), Ok(false)) => true,
+        // UACを切ったPCでは、管理者のアプリはどれも管理者として動くので、ほかに始められるものがない
+        (Ok(true), Ok(false)) => is_uac_off() && !is_system(),
+        _ => false,
+    }
+}
+
+/// UACが切られているか。分からなければ`false`。
+fn is_uac_off() -> bool {
+    let mut value = 1_u32;
+    let mut size = size_of::<u32>() as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"),
+            w!("EnableLUA"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && value == 0
+}
+
+/// サインインの画面など、Windows自身として動いているか。分からなければ`true`。
+fn is_system() -> bool {
+    let mut token = HANDLE::default();
+    let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+    let level = opened
+        .map_err(Error::from)
+        .and_then(|()| integrity(&owned(token)));
+    level.map_or(true, |level| level >= SYSTEM)
 }
 
 /// つなぐ側に必要な権利。新しく待ち受ける権利は除く。
@@ -558,6 +591,7 @@ mod tests {
         let _only = alone();
         // テストは普通の権限で動かす
         assert!(may_start_server());
+        assert!(!is_system());
         assert!(Client::connect().is_err());
         let mut listener = Listener::new(For::Normal).unwrap();
         assert!(Listener::new(For::Normal).is_err());

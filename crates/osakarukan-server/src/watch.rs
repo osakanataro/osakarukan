@@ -110,9 +110,16 @@ impl Watchers {
         self.change(|now| now.enabled = enabled);
     }
 
-    /// 入力先`id`に出ているもの。
-    pub fn show(&mut self, id: u64, screen: &Screen) {
+    /// キーが届いた入力先を、今の入力先とみなす。
+    pub fn select(&mut self, id: u64) {
         self.current = Some(id);
+    }
+
+    /// 入力先`id`に出ているもの。裏のアプリの片付けなどでは、今の入力先の表示を変えない。
+    pub fn show(&mut self, id: u64, screen: &Screen) {
+        if *self.current.get_or_insert(id) != id {
+            return;
+        }
         // だれも見ていなければ、入力した文字を写さない
         if !self.list.is_empty() {
             self.change(|now| now.screen = screen.clone());
@@ -195,6 +202,7 @@ mod tests {
         watchers.field(2, Field::Number);
         assert_eq!(glances.recv().unwrap().field, (2, Field::Number));
         // 後から届いた、前の入力先の知らせでは変わらない
+        watchers.show(1, &on());
         watchers.focus(1, false, Screen::default());
         watchers.field(1, Field::Password);
         assert!(glances.try_recv().is_err());
@@ -203,6 +211,10 @@ mod tests {
         // 変わらなければ送らない
         watchers.enable(true);
         assert!(glances.try_recv().is_err());
+        // 移ったことが届かなくても、キーを打った所に合わせる
+        watchers.select(1);
+        watchers.show(1, &on());
+        assert!(glances.recv().unwrap().screen.on);
     }
 
     #[test]
