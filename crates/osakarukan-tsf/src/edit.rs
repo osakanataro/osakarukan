@@ -73,6 +73,22 @@ fn write(
 /// 未確定の文字の範囲。
 pub type Composition = Rc<RefCell<Option<ITfComposition>>>;
 
+/// 今の欄での入力。欄を移るか、入力を終えると進む。
+#[derive(Default)]
+pub struct Turn {
+    number: Cell<u32>,
+    /// アプリの都合で、後回しになっている書き込みの数。
+    waiting: Cell<u32>,
+}
+
+impl Turn {
+    /// 後回しになっている書き込みに、未確定の文字を作らせない。後回しがあれば`true`。
+    pub fn end(&self) -> bool {
+        self.number.set(self.number.get().wrapping_add(1));
+        self.waiting.get() > 0
+    }
+}
+
 /// 文字に付ける印の番号。
 #[derive(Clone, Copy)]
 pub struct Marks {
@@ -85,6 +101,7 @@ pub fn update(
     context: &ITfContext,
     client: u32,
     composition: &Composition,
+    turn: &Rc<Turn>,
     sink: &ITfCompositionSink,
     marks: Marks,
     reply: &Rc<Reply>,
@@ -97,27 +114,51 @@ pub fn update(
         marks,
         has_changed: has_changed.clone(),
     };
-    let shown = reply.clone();
-    let work = move |cookie| editor.apply(cookie, &shown);
+    let (shown, now, number) = (reply.clone(), turn.clone(), turn.number.get());
+    let own = composition.borrow().clone();
+    // 行う前なら`None`、後回しにした後なら`Some(true)`
+    let is_late = Rc::new(Cell::new(None));
+    let late = is_late.clone();
+    let work = move |cookie| {
+        if late.replace(Some(false)) == Some(true) {
+            now.waiting.set(now.waiting.get() - 1);
+        }
+        if now.number.get() == number {
+            editor.apply(cookie, &shown)
+        } else {
+            editor.commit_only(cookie, &shown, own.clone())
+        }
+    };
     match write(context, client, &has_changed, work) {
         Err(_) if has_changed.get() => Ok(false),
-        result => result.map(|()| true),
+        Ok(()) => {
+            if is_late.get().is_none() {
+                is_late.set(Some(true));
+                turn.waiting.set(turn.waiting.get() + 1);
+            }
+            Ok(true)
+        }
+        Err(error) => Err(error),
     }
 }
 
-/// 候補を出す位置を調べて`show`に伝える。
+/// 候補を出す位置を調べて`show`に伝える。未確定の文字がなければ、何も伝えない。
 pub fn locate(
     context: &ITfContext,
     client: u32,
     composition: &Composition,
     reply: &Reply,
-    show: impl Fn(RECT) + 'static,
+    show: impl Fn(Option<RECT>) + 'static,
 ) -> Result<()> {
     // 文字の配置が決まってから位置を尋ねるように、別の編集セッションにする
     let (target, composition) = (context.clone(), composition.clone());
     let start = focused_start(reply);
     let find = move |cookie| {
-        show(position(&target, cookie, &composition, start).unwrap_or_else(pointer));
+        // 待つ間に、確定や取り消しで終わっていることがある
+        let composition = composition.borrow().clone();
+        if let Some(composition) = composition {
+            show(position(&target, cookie, &composition, start));
+        }
         Ok(())
     };
     request(
@@ -155,10 +196,9 @@ fn focused_start(reply: &Reply) -> i32 {
 fn position(
     context: &ITfContext,
     cookie: u32,
-    composition: &Composition,
+    composition: &ITfComposition,
     start: i32,
 ) -> Option<RECT> {
-    let composition = composition.borrow().clone()?;
     unsafe {
         let whole = composition.GetRange().ok()?;
         let range = part_of(&whole, cookie, start, start + 1).ok()?;
@@ -171,7 +211,7 @@ fn position(
 }
 
 /// 文字の位置が分からないときの代わり。
-fn pointer() -> RECT {
+pub fn pointer() -> RECT {
     let mut point = POINT::default();
     let _ = unsafe { GetCursorPos(&mut point) };
     RECT {
@@ -204,6 +244,26 @@ struct Editor {
 }
 
 impl Editor {
+    /// 欄を移った後に、前の欄に確定した文字だけを入れる。
+    fn commit_only(&self, cookie: u32, reply: &Reply, own: Option<ITfComposition>) -> Result<()> {
+        if reply.commit.is_empty() {
+            return Ok(());
+        }
+        let reply = Reply {
+            commit: reply.commit.clone(),
+            ..Default::default()
+        };
+        let editor = Self {
+            context: self.context.clone(),
+            // 今の欄の未確定の文字には触れない
+            composition: Rc::new(RefCell::new(own)),
+            sink: self.sink.clone(),
+            marks: self.marks,
+            has_changed: self.has_changed.clone(),
+        };
+        editor.apply(cookie, &reply)
+    }
+
     fn apply(&self, cookie: u32, reply: &Reply) -> Result<()> {
         if let Some(Again::Replace { text, before }) = &reply.again {
             self.adopt(cookie, text, *before)?;

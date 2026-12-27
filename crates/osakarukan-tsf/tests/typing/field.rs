@@ -26,6 +26,26 @@ pub fn fail_at(count: u32) {
     FAIL.set(count);
 }
 
+type Held = (ITfContext, u32, ITfEditSession);
+
+thread_local! {
+    static HELD: RefCell<Option<Vec<Held>>> = const { RefCell::new(None) };
+}
+
+/// これから、書き換えをすぐには許さず、後回しにする。
+pub fn hold() {
+    HELD.set(Some(Vec::new()));
+}
+
+/// 後回しにした書き換えを行う。
+pub fn release() {
+    for (context, client, session) in HELD.take().unwrap_or_default() {
+        let flags = TF_ES_SYNC | TF_ES_READWRITE;
+        // 終わった入力への書き換えは、失敗してよい
+        let _ = unsafe { context.RequestEditSession(client, &session, flags) };
+    }
+}
+
 pub struct Inner {
     real: ITfContext,
     scopes: Scopes,
@@ -65,7 +85,17 @@ impl ITfContext_Impl for Field_Impl {
         session: Ref<ITfEditSession>,
         flags: TF_CONTEXT_EDIT_CONTEXT_FLAGS,
     ) -> Result<HRESULT> {
-        unsafe { self.0.real.RequestEditSession(client, session.ok()?, flags) }
+        let session = session.ok()?;
+        let is_write = flags & TF_ES_READWRITE == TF_ES_READWRITE;
+        if is_write && HELD.with_borrow(Option::is_some) {
+            if flags & TF_ES_SYNC == TF_ES_SYNC {
+                return Ok(TF_E_SYNCHRONOUS);
+            }
+            let held = (self.0.real.clone(), client, session.clone());
+            HELD.with_borrow_mut(|list| list.get_or_insert_default().push(held));
+            return Ok(TF_S_ASYNC);
+        }
+        unsafe { self.0.real.RequestEditSession(client, session, flags) }
     }
     fn InWriteSession(&self, client: u32) -> Result<BOOL> {
         unsafe { self.0.real.InWriteSession(client) }

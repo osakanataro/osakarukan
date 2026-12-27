@@ -298,16 +298,18 @@ fn settings_can_be_changed_from_the_window() {
     // 利用者が使っている変換プロセスと、つながらないようにする
     unsafe { std::env::set_var(TEST_NAME, format!("settings-{}", std::process::id())) };
     let data = tempfile::tempdir().unwrap();
-    let server = Command::new(variable("OSAKARUKAN_BUILD").join("osakarukan-server.exe"))
-        .arg("--model")
-        .arg(variable("OSAKARUKAN_MODEL"))
-        .arg("--dict")
-        .arg(variable("OSAKARUKAN_DICT"))
-        .arg("--data")
-        .arg(data.path())
-        .spawn()
-        .unwrap();
-    let server = Process(server);
+    let start = || {
+        let server = Command::new(variable("OSAKARUKAN_BUILD").join("osakarukan-server.exe"))
+            .arg("--model")
+            .arg(variable("OSAKARUKAN_MODEL"))
+            .arg("--dict")
+            .arg(variable("OSAKARUKAN_DICT"))
+            .arg("--data")
+            .arg(data.path())
+            .spawn();
+        Process(server.unwrap())
+    };
+    let server = start();
     let mut client = wait("変換プロセスにつながらない", || {
         Client::connect().ok()
     });
@@ -455,6 +457,7 @@ fn settings_can_be_changed_from_the_window() {
     // 書き出し：無効にした語と、打ち直しも含む
     let file = data.path().join("records.txt");
     screen.export(&file);
+    assert!(!data.path().join("records.txt.osakarukan-tmp").exists());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("# osakarukan-records 1\r\n"));
     let count = |start| text.lines().filter(|line| line.starts_with(start)).count();
@@ -478,6 +481,11 @@ fn settings_can_be_changed_from_the_window() {
     screen.write(303, "オオサカルカン");
     screen.write(304, "osakarukan");
     screen.write(305, "名前");
+    // 検索の欄でのEnterでは、登録しない
+    screen.send(301, WM_LBUTTONDOWN, 1);
+    screen.send(301, WM_LBUTTONUP, 0);
+    unsafe { SendMessageW(main, WM_COMMAND, Some(WPARAM(IDOK.0 as usize)), None) };
+    assert!(words(&mut client).is_empty());
     screen.click(306);
     assert_eq!(screen.message(), "登録しました");
     assert_eq!(words(&mut client)[0].reading, "おおさかるかん");
@@ -509,6 +517,17 @@ fn settings_can_be_changed_from_the_window() {
     assert!(code.success());
     assert!(unsafe { IsWindowVisible(main) }.as_bool());
 
+    // 変換プロセスを始め直しても、設定が残る
+    let before = status(&mut client).preferences;
+    assert_eq!(before.style, "atok");
     drop(client);
     drop(server);
+    let _server = start();
+    let mut client = wait("変換プロセスにつながらない", || {
+        Client::connect().ok()
+    });
+    assert_eq!(status(&mut client).preferences, before);
+    screen.send(100, TCM_SETCURFOCUS, 0);
+    assert_eq!(screen.message(), "");
+    assert_eq!(screen.send(101, CB_GETCURSEL, 0), 1);
 }

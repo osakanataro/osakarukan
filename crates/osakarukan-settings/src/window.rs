@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use osakarukan_ipc::pipe::TEST_NAME;
 use osakarukan_ipc::{Learned, Manage, Page, Preferences, Report, Status, Word};
@@ -35,7 +35,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -240,6 +240,17 @@ unsafe extern "system" fn procedure(
         }
     }
     unsafe { DefWindowProcW(main, message, wide, long) }
+}
+
+/// 途中で失敗しても、前からあるファイルを壊さないように、別名で書いてから置き換える。
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".osakarukan-tmp");
+    let written = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 impl Window {
@@ -627,6 +638,13 @@ impl Window {
         let _ = unsafe { SetWindowTextW(self.control(MESSAGE), &HSTRING::from(text)) };
     }
 
+    /// 出ている知らせを残したまま、一覧を読み直す。
+    fn keep_message(&self, load: impl Fn(&Self)) {
+        let message = self.text(MESSAGE);
+        load(self);
+        self.say(&message);
+    }
+
     /// 依頼を送る。失敗したら理由を画面に出す。
     fn ask(&self, request: Manage) -> Option<Report> {
         self.link
@@ -886,7 +904,11 @@ impl Window {
             _ => {}
         }
         // Enterは、語を入力しているときだけ登録に使う
-        if id == IDOK.0 as u16 && self.tab() == 2 {
+        let focus = unsafe { GetFocus() };
+        let is_word = [READING, SURFACE, NOTE, ADD]
+            .iter()
+            .any(|id| self.control(*id) == focus);
+        if id == IDOK.0 as u16 && self.tab() == 2 && is_word {
             self.add_word();
         }
     }
@@ -912,7 +934,8 @@ impl Window {
             match self.ask(request) {
                 Some(Report::Changed(true)) => changed += 1,
                 Some(_) => {}
-                None => return,
+                // そこまでに変えた分を、一覧に出す
+                None => return self.keep_message(Self::load_learned),
             }
         }
         self.load_learned();
@@ -965,7 +988,7 @@ impl Window {
                 break;
             }
         }
-        match std::fs::write(path, lines.join("\r\n") + "\r\n") {
+        match write_whole(&path, &(lines.join("\r\n") + "\r\n")) {
             Ok(()) => self.say("記録を書き出しました"),
             Err(_) => self.say("ファイルに書き込めません。ほかの場所を選んでください"),
         }
@@ -1081,7 +1104,7 @@ impl Window {
         } in words
         {
             if self.ask(Manage::RemoveWord { reading, surface }).is_none() {
-                return;
+                return self.keep_message(Self::load_words);
             }
         }
         self.load_words();

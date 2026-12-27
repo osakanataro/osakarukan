@@ -120,6 +120,10 @@ impl Board {
     /// 並びが変わっても、押している途中の指は見失わない。
     pub fn set_look(&mut self, look: Look) {
         if self.look != look {
+            if self.look.page != look.page {
+                // 同じ場所が別のキーになるので、押している途中のキーは打たない
+                self.release();
+            }
             self.look = look;
             self.arrange();
         }
@@ -351,6 +355,13 @@ impl Board {
         };
         self.release();
         self.typed(key?, near, now)
+    }
+
+    /// 指`pointer`が押しているキーを、打たずに離したことにする。
+    pub fn cancel(&mut self, pointer: u32) {
+        if self.active.is_some_and(|active| active.pointer == pointer) {
+            self.release();
+        }
     }
 
     /// 打たずに、指を離したことにする。
@@ -638,6 +649,38 @@ mod tests {
             let typed = hand.board.up(at, 1, hand.now).map(|typed| typed.name);
             assert_eq!(typed.as_deref(), name, "{x} {row}");
         }
+    }
+
+    #[test]
+    fn a_key_is_not_typed_after_the_page_has_changed() {
+        let mut hand = Hand::new(true);
+        let at = hand.board.cells()[0].area.center();
+        hand.board.down(at, 1, hand.now);
+        let look = |page| Look {
+            page,
+            ..Look::default()
+        };
+        hand.board.set_look(look(SYMBOLS));
+        assert_eq!(hand.board.up(at, 1, hand.now), None);
+        // 切り替わりを伴わない変化では、打てる
+        hand.board.down(at, 1, hand.now);
+        hand.board.set_look(Look {
+            is_composing: true,
+            ..look(SYMBOLS)
+        });
+        assert!(hand.board.up(at, 1, hand.now).is_some());
+    }
+
+    #[test]
+    fn only_the_cancelled_finger_is_dropped() {
+        let mut hand = Hand::new(true);
+        let at = hand.board.cells()[0].area.center();
+        hand.board.down(at, 1, hand.now);
+        hand.board.cancel(2);
+        assert!(hand.board.up(at, 1, hand.now).is_some());
+        hand.board.down(at, 1, hand.now);
+        hand.board.cancel(1);
+        assert_eq!(hand.board.up(at, 1, hand.now), None);
     }
 
     #[test]

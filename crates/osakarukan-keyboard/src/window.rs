@@ -63,6 +63,8 @@ const SHOW: u32 = WM_APP + 2;
 const DOCK: u32 = WM_APP + 3;
 /// パスワードの欄にいるかの答え。
 const PASSWORD: u32 = WM_APP + 4;
+/// 指の知らせに付く、取り消しの印。
+const POINTER_MESSAGE_FLAG_CANCELED: u32 = 0x8000;
 
 /// 候補の帯に触れている指。
 #[derive(Clone, Copy)]
@@ -71,6 +73,8 @@ struct Drag {
     from: f32,
     scroll: f32,
     has_moved: bool,
+    /// 触れている間に候補が替わった。見えていたものと違うものを選ばない。
+    is_stale: bool,
 }
 
 struct State {
@@ -290,6 +294,16 @@ impl State {
             .collect()
     }
 
+    /// 候補が`before`から替わっていれば、触れている指では選ばせない。
+    fn drop_stale(&mut self, before: &[String]) {
+        if self.drag.is_some() && self.texts() != before {
+            self.drag = self.drag.map(|drag| Drag {
+                is_stale: true,
+                ..drag
+            });
+        }
+    }
+
     /// 候補を並べ直し、選んでいるものが見えるように送る。
     fn arrange_items(&mut self) {
         let mut left = self.bar().left;
@@ -336,6 +350,7 @@ impl State {
                 Glance::default()
             }
         };
+        let before = self.texts();
         self.typed = None;
         self.focused = glance.focused;
         self.is_password &= !glance.focused;
@@ -369,6 +384,7 @@ impl State {
             };
         }
         self.board.set_look(look);
+        self.drop_stale(&before);
         self.arrange_items();
     }
 
@@ -379,7 +395,9 @@ impl State {
         if self.is_password == is_password {
             return;
         }
+        let before = self.texts();
         self.is_password = is_password;
+        self.drop_stale(&before);
         self.is_dismissed &= !is_password;
         let look = if is_password {
             Look {
@@ -436,6 +454,7 @@ impl State {
                 from: at.0,
                 scroll: self.scroll,
                 has_moved: false,
+                is_stale: false,
             });
         }
         Vec::new()
@@ -465,7 +484,7 @@ impl State {
         }
         if let Some(drag) = self.drag.filter(|drag| drag.pointer == pointer) {
             self.drag = None;
-            let is_tap = !drag.has_moved && at.0 < self.bar().right;
+            let is_tap = !drag.has_moved && !drag.is_stale && at.0 < self.bar().right;
             return (
                 if is_tap {
                     self.choose(at.0)
@@ -483,6 +502,14 @@ impl State {
         self.board.release();
         self.drag = None;
         self.closing = None;
+    }
+
+    /// Windowsが取り消した指だけを、なかったことにする。
+    fn cancel_pointer(&mut self, pointer: u32) {
+        self.board.cancel(pointer);
+        self.drag = self.drag.filter(|drag| drag.pointer != pointer);
+        self.closing = self.closing.filter(|closing| *closing != pointer);
+        self.button_drag = self.button_drag.filter(|drag| drag.0 != pointer);
     }
 
     fn draw(&self, canvas: &Canvas) {
@@ -598,7 +625,11 @@ impl App {
             WM_ERASEBKGND => {}
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
                 let pointer = wide.0 as u16 as u32;
-                if window == self.main {
+                // 手のひらと見分けられたときなど
+                let is_cancelled = (wide.0 >> 16) as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
+                if message == WM_POINTERUP && is_cancelled {
+                    self.cancel_pointer(pointer);
+                } else if window == self.main {
                     self.touch(message, pointer, point(long));
                 } else {
                     self.touch_button(message, pointer, point(long));
@@ -609,11 +640,7 @@ impl App {
                 self.touch_as_mouse(window, message, long)
             }
             WM_POINTERCAPTURECHANGED => {
-                let mut state = self.state.borrow_mut();
-                state.cancel();
-                state.button_drag = None;
-                drop(state);
-                self.redraw();
+                self.cancel_pointer(wide.0 as u16 as u32);
             }
             WM_TIMER if wide.0 == LOOK => self.look(),
             WM_TIMER if wide.0 == HOLD => {
@@ -634,10 +661,20 @@ impl App {
             }
             SHOW => self.show(false),
             DOCK if wide.0 == ABN_POSCHANGED as usize => self.place(),
-            WM_DISPLAYCHANGE | WM_DPICHANGED if window == self.main => self.place(),
+            WM_DISPLAYCHANGE | WM_DPICHANGED if window == self.main => {
+                self.place();
+                if unsafe { IsWindowVisible(self.button) }.as_bool() {
+                    self.place_button();
+                }
+            }
             _ => return false,
         }
         true
+    }
+
+    fn cancel_pointer(&self, pointer: u32) {
+        self.state.borrow_mut().cancel_pointer(pointer);
+        self.redraw();
     }
 
     fn redraw(&self) {
@@ -762,7 +799,7 @@ impl App {
         let is_known = state.focused || caret.is_some();
         if is_known {
             state.set_password(false);
-        } else if state.enabled
+        } else if (state.enabled || state.is_shown)
             && (state.is_password || (is_active() && (is_touching || state.is_shown)))
         {
             // 尋ねると相手のアプリに少し手間をかけるので、要るときだけにする

@@ -133,6 +133,10 @@ impl App {
             // テキストサービスとしてのIDを渡す
             let ids: ITfClientId = manager.cast().unwrap();
             let service_client = ids.GetClientId(&CLSID).unwrap();
+            // 前に使っていたIMEが、オンのまま残した状態
+            let compartments: ITfCompartmentMgr = manager.cast().unwrap();
+            let open = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+            open.unwrap().SetValue(client, &number(1)).unwrap();
             service
                 .ActivateEx(&stand_in::StandIn::of(&manager), service_client, 0)
                 .unwrap();
@@ -446,6 +450,7 @@ fn types_into_an_application_without_registration() {
     // モデルを読み終えるまで待つ
     std::thread::sleep(Duration::from_secs(3));
 
+    assert!(!app.is_open());
     // オフの間は、文字のキーをアプリに渡す
     assert!(!app.key(b'A'.into()));
     assert!(app.key(ZENKAKU));
@@ -590,6 +595,28 @@ fn types_into_an_application_without_registration() {
     assert_eq!(left.0, format!("{chosen}あい"));
     assert!(left.1.iter().all(|mark| *mark == GUID::zeroed()));
     unsafe { focus.OnSetFocus(&app.document, &other).unwrap() };
+    // 後回しにされた文字を、移った先に持ち込まない。確定した文字は、元の欄に1回だけ入る
+    let leave = || {
+        unsafe { focus.OnSetFocus(&other, &app.document).unwrap() };
+        field::release();
+        pump();
+        unsafe { focus.OnSetFocus(&app.document, &other).unwrap() };
+    };
+    field::hold();
+    assert!(app.key(b'E'.into()));
+    assert_eq!(app.text(), format!("{chosen}あい"));
+    leave();
+    assert_eq!(app.text(), format!("{chosen}あい"));
+    app.type_keys("o");
+    field::hold();
+    assert!(app.key(ENTER));
+    leave();
+    let (text, marks) = app.read();
+    assert_eq!(text, format!("{chosen}あいお"));
+    assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
+    let length = |text: &str| text.encode_utf16().count() as i32;
+    app.choose(length(&text) - 1, length(&text));
+    clear(&app);
     app.type_keys("u");
     assert_eq!(app.text(), format!("{chosen}あいう"));
     assert!(app.key(ENTER));

@@ -132,6 +132,21 @@ begin
     StopServer;
 end;
 
+function ProcessIdToSessionId(Process: Cardinal; var Session: Cardinal): Boolean;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+function GetCurrentProcessId: Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
+// サインインしている本人として動いているか。別の管理者が承認したときは、{localappdata}がその管理者のものになる。
+// この記録は、画面にサインインした利用者にだけ、サインインの間だけある
+function IsSignedInUser: Boolean;
+var
+  Session: Cardinal;
+begin
+  Result := ProcessIdToSessionId(GetCurrentProcessId, Session)
+    and RegKeyExists(HKCU, 'Volatile Environment\' + IntToStr(Session));
+end;
+
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Data: String;
@@ -142,7 +157,7 @@ begin
   begin
     StopServer;
     Data := ExpandConstant('{localappdata}\osakarukan');
-    if DirExists(Data) then
+    if IsSignedInUser and DirExists(Data) then
       if SuppressibleMsgBox('学習データ、ユーザー辞書、設定も消しますか？消すと元に戻せません。' + #13#10#13#10 + Data,
           mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
         if not DelTree(Data, True, True, True) then

@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use osakarukan_ipc::{Again, Reply, Request};
-use windows::Win32::Foundation::{E_UNEXPECTED, LPARAM, WPARAM};
+use windows::Win32::Foundation::{E_UNEXPECTED, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
@@ -21,7 +21,7 @@ use windows::Win32::UI::TextServices::{
 use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
 
 use crate::connection::{Connection, Later};
-use crate::edit::{self, Composition, Field, Marks};
+use crate::edit::{self, Composition, Field, Marks, Turn};
 use crate::late::Late;
 use crate::local::Local;
 use crate::window::Window;
@@ -29,6 +29,8 @@ use crate::{Alive, attribute, guard, keys};
 
 /// 後で届く候補を確かめる間隔（ミリ秒）。Windowsのタイマーで最も短い。
 const LOOK_EVERY: u32 = 10;
+/// 文字の位置を調べ直す間隔（ミリ秒）。
+const PLACE_EVERY: u32 = 50;
 /// 変換プロセスにつなぎ直す間隔（ミリ秒）と回数。
 const TRY_EVERY: u32 = 600;
 const TRIES: u32 = 20;
@@ -76,6 +78,7 @@ pub struct State {
     active: RefCell<Option<Active>>,
     connection: RefCell<Connection>,
     composition: Composition,
+    turn: Rc<Turn>,
     window: Rc<Window>,
     late: Late,
     /// 変換プロセスにつながらないときの、つなぎ直し。
@@ -94,6 +97,7 @@ impl TextService {
             active: RefCell::default(),
             connection: RefCell::default(),
             composition: Composition::default(),
+            turn: Rc::default(),
             window: Rc::new(Window::new()),
             late: Late::default(),
             again: Late::default(),
@@ -182,13 +186,14 @@ impl State {
         }
     }
 
-    /// 未確定の文字を、見えているまま確定する。未確定の文字がなければ`false`。
+    /// 未確定の文字を、見えているまま確定する。変換プロセスも持っていなければ`false`。
     fn end_composition(&self) -> bool {
         self.late.stop();
         self.window.hide();
+        let was_waiting = self.turn.end();
         let composition = self.composition.borrow_mut().take();
         let (Some(composition), Ok(active)) = (composition, self.active()) else {
-            return false;
+            return was_waiting;
         };
         let _ = edit::finish(active.client, composition);
         true
@@ -199,6 +204,10 @@ impl State {
         if self.on.replace(on) == on {
             return Ok(());
         }
+        self.tell_state(active, on)
+    }
+
+    fn tell_state(&self, active: &Active, on: bool) -> Result<()> {
         let compartments: ITfCompartmentMgr = active.manager.cast()?;
         unsafe {
             compartments
@@ -289,6 +298,7 @@ impl TextService_Impl {
             context,
             active.client,
             &self.composition,
+            &self.turn,
             &sink,
             active.marks,
             &reply,
@@ -351,13 +361,32 @@ impl TextService_Impl {
             return Ok(());
         }
         let (window, shown) = (self.window.clone(), reply.clone());
-        edit::locate(
-            context,
-            active.client,
-            &self.composition,
-            reply,
-            move |place| window.show(&shown.screen, place),
-        )
+        // まだ出していなければ`None`、文字の位置に出せたら`Some(true)`
+        let is_placed = Rc::new(Cell::new(None));
+        let placed = is_placed.clone();
+        let show = move |place: Option<RECT>| {
+            if place.is_some() || placed.get().is_none() {
+                placed.set(Some(place.is_some()));
+                window.show(&shown.screen, place.unwrap_or_else(edit::pointer));
+            }
+        };
+        let (client, composition) = (active.client, self.composition.clone());
+        let (context, reply) = (context.clone(), reply.clone());
+        let locate = move || edit::locate(&context, client, &composition, &reply, show.clone());
+        let located = locate();
+        if is_placed.get() != Some(true) {
+            // 文字の配置がまだ決まっていないアプリでは、少し待って調べ直す
+            let left = Cell::new(TRIES);
+            self.late.start(PLACE_EVERY, move || {
+                if is_placed.get() == Some(true) {
+                    return false;
+                }
+                left.set(left.get() - 1);
+                let _ = locate();
+                left.get() > 0
+            });
+        }
+        located
     }
 
     /// 変換を加えた候補が届いていれば出す。まだなら`true`。
@@ -401,6 +430,8 @@ impl TextService_Impl {
                     .AdviseSink(&ITfThreadMgrEventSink::IID, &focus)?,
             );
         }
+        // 前に使っていたIMEの状態が残っていると、オフなのにオンと表示される
+        let _ = self.tell_state(&active, false);
         *self.active.borrow_mut() = Some(active);
         // 最初の打鍵で待たせないように、先に始めておく
         self.connection.borrow_mut().connect();
@@ -503,6 +534,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             if ended.is_some() {
                 self.late.stop();
                 self.window.hide();
+                self.turn.end();
                 self.ask(&Request::Discard);
             }
             Ok(())

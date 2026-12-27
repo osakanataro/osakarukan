@@ -51,13 +51,14 @@ impl Link {
         const TIMEOUT: Duration = Duration::from_millis(100);
         if self.client.is_none() && self.failed.is_none_or(|time| time.elapsed() > RETRY) {
             self.client = Client::connect().ok();
+            // 続けて打っていても、試してから時間がたてば、また試す
+            self.failed = self.client.is_none().then(Instant::now);
         }
         let told = self
             .client
             .as_mut()
             .is_some_and(|client| client.request(request, TIMEOUT).is_ok());
-        if !told {
-            self.client = None;
+        if !told && self.client.take().is_some() {
             self.failed = Some(Instant::now());
         }
         told

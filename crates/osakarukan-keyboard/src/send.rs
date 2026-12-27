@@ -56,10 +56,16 @@ pub fn key_of(c: char) -> Option<(VIRTUAL_KEY, bool)> {
     (found != -1 && shift <= 1).then_some((VIRTUAL_KEY(key), shift == 1))
 }
 
+/// CapsLockがオンの間は、英字の大文字と小文字が逆になる。キーに書いてあるとおりに打てるようにする。
+fn needs_shift(c: char, shift: bool, is_caps: bool) -> bool {
+    shift != (is_caps && c.is_ascii_alphabetic())
+}
+
 /// 配列にない文字は、文字のまま送る。
 fn character(c: char) -> Vec<INPUT> {
     if let Some((key, shift)) = key_of(c) {
-        return stroke(key, shift);
+        let is_caps = unsafe { GetKeyState(VK_CAPITAL.0.into()) } & 1 != 0;
+        return stroke(key, needs_shift(c, shift, is_caps));
     }
     let unit = |unit, up| input(VIRTUAL_KEY(0), unit, KEYEVENTF_UNICODE | up);
     c.encode_utf16(&mut [0; 2])
@@ -101,5 +107,18 @@ fn input(key: VIRTUAL_KEY, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
                 dwExtraInfo: 0,
             },
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caps_lock_does_not_swap_the_letters() {
+        assert!(!needs_shift('a', false, false) && needs_shift('A', true, false));
+        assert!(needs_shift('a', false, true) && !needs_shift('A', true, true));
+        // 記号と数字は、CapsLockでは変わらない
+        assert!(!needs_shift('1', false, true) && needs_shift('!', true, true));
     }
 }
