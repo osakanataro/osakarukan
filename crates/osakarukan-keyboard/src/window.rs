@@ -15,9 +15,12 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetLastInputInfo, LASTINPUTINFO, ReleaseCapture, SetCapture,
+};
 use windows::Win32::UI::Input::Pointer::EnableMouseInPointer;
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABN_POSCHANGED, APPBARDATA,
@@ -30,6 +33,7 @@ use crate::board::{Area, Board, Size, Typed};
 use crate::keys::{FOLLOW, LETTERS, Look, MODE, SHIFT, SYMBOLS, Shift, character};
 use crate::link::{self, Link};
 use crate::paint::{Canvas, Colors, text_width};
+use crate::password::Asker;
 use crate::send;
 
 /// 拡大していないときの寸法。
@@ -57,6 +61,8 @@ const GLANCE: u32 = WM_APP + 1;
 /// 2つ目を開いたときに、先に動いている方が受け取る。
 const SHOW: u32 = WM_APP + 2;
 const DOCK: u32 = WM_APP + 3;
+/// パスワードの欄にいるかの答え。
+const PASSWORD: u32 = WM_APP + 4;
 
 /// 候補の帯に触れている指。
 #[derive(Clone, Copy)]
@@ -86,6 +92,10 @@ struct State {
     closing: Option<u32>,
     enabled: bool,
     focused: bool,
+    /// ブラウザーのパスワードの欄にいる。このとき`focused`は偽になる。
+    is_password: bool,
+    /// 変換プロセスが知らせた欄で、日本語を入力できるか。
+    is_allowed: bool,
     /// 並びを合わせた欄の番号。
     field: u64,
     /// 変換プロセスがなくなった時刻。
@@ -107,6 +117,7 @@ struct App {
     main: HWND,
     button: HWND,
     glances: Receiver<Option<Glance>>,
+    asker: Asker,
     state: RefCell<State>,
 }
 
@@ -153,17 +164,23 @@ pub fn run(is_waiting: bool) -> Result<()> {
         let main = create(w!("osakarukan の画面キーボード"))?;
         let button = create(w!("osakarukan の画面キーボードを出す"))?;
         let (sender, glances) = channel();
+        let target = main.0 as isize;
+        let asker = Asker::new(move |is_password| {
+            let main = HWND(target as *mut c_void);
+            let answer = WPARAM(is_password.into());
+            let _ = PostMessageW(Some(main), PASSWORD, answer, LPARAM(0));
+        });
         let app = Box::into_raw(Box::new(App {
             main,
             button,
             glances,
+            asker,
             state: RefCell::new(State::new(is_waiting)),
         }));
         // これより後は、メッセージの処理の中からも使う。プロセスが終わるまで残す
         for window in [main, button] {
             SetWindowLongPtrW(window, GWLP_USERDATA, app as isize);
         }
-        let target = main.0 as isize;
         link::watch(sender, move || {
             let main = HWND(target as *mut c_void);
             let _ = PostMessageW(Some(main), GLANCE, WPARAM(0), LPARAM(0));
@@ -216,6 +233,8 @@ impl State {
             closing: None,
             enabled: is_waiting,
             focused: false,
+            is_password: false,
+            is_allowed: true,
             field: 0,
             lonely: None,
             is_shown: false,
@@ -257,6 +276,9 @@ impl State {
 
     /// 帯に出すもの。候補か、何も入力していないときの、次に来そうな語。
     fn texts(&self) -> Vec<String> {
+        if self.is_password {
+            return Vec::new();
+        }
         if self.screen.candidates.is_empty() {
             return self.screen.following.clone();
         }
@@ -313,8 +335,13 @@ impl State {
         };
         self.typed = None;
         self.focused = glance.focused;
+        self.is_password &= !glance.focused;
         self.screen = glance.screen;
-        let (number, field) = glance.field;
+        let (number, mut field) = glance.field;
+        self.is_allowed = field != Field::Password;
+        if self.is_password {
+            field = Field::Password;
+        }
         let is_allowed = field != Field::Password;
         let mut look = Look {
             is_on: self.screen.on && is_allowed,
@@ -336,6 +363,30 @@ impl State {
                 LETTERS
             };
         }
+        self.board.set_look(look);
+        self.arrange_items();
+    }
+
+    /// パスワードの欄に移ったか、離れた。
+    fn set_password(&mut self, is_password: bool) {
+        // 答えが届く前に、ほかの欄に移っていることがある
+        let is_password = is_password && !self.focused;
+        if self.is_password == is_password {
+            return;
+        }
+        self.is_password = is_password;
+        let look = if is_password {
+            Look {
+                is_allowed: false,
+                ..Look::default()
+            }
+        } else {
+            Look {
+                is_on: self.screen.on && self.is_allowed,
+                is_allowed: self.is_allowed,
+                ..self.board.look().clone()
+            }
+        };
         self.board.set_look(look);
         self.arrange_items();
     }
@@ -513,6 +564,17 @@ fn has_caret() -> bool {
     unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndCaret.is_invalid()
 }
 
+/// 少し前に、キーかマウスかタッチの操作があったか。
+fn is_active() -> bool {
+    const RECENT: u32 = 1000;
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        ..Default::default()
+    };
+    let is_known = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+    is_known && unsafe { GetTickCount() }.wrapping_sub(info.dwTime) < RECENT
+}
+
 impl App {
     /// 処理したら`true`。
     fn handle(&self, window: HWND, message: u32, wide: WPARAM, long: LPARAM) -> bool {
@@ -554,6 +616,10 @@ impl App {
                     state.accept(glance);
                 }
                 drop(state);
+                self.redraw();
+            }
+            PASSWORD => {
+                self.state.borrow_mut().set_password(wide.0 != 0);
                 self.redraw();
             }
             SHOW => self.show(false),
@@ -678,7 +744,16 @@ impl App {
     fn look(&self) {
         let mut state = self.state.borrow_mut();
         let is_touching = is_touching();
-        let is_field = state.focused || has_caret();
+        let is_known = state.focused || has_caret();
+        if is_known {
+            state.set_password(false);
+        } else if state.enabled
+            && (state.is_password || (is_active() && (is_touching || state.is_shown)))
+        {
+            // 尋ねると相手のアプリに少し手間をかけるので、要るときだけにする
+            self.asker.ask();
+        }
+        let is_field = is_known || state.is_password;
         state.away = if is_field { 0 } else { state.away + 1 };
         // 欄から欄へ移る途中で隠さない
         let has_left = state.away >= 2;

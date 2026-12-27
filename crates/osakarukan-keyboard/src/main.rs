@@ -13,6 +13,8 @@ mod link;
 #[cfg(windows)]
 mod paint;
 #[cfg(windows)]
+mod password;
+#[cfg(windows)]
 mod send;
 #[cfg(windows)]
 mod window;
