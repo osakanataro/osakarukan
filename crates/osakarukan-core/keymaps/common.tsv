@@ -1,7 +1,6 @@
 # 3種類に共通する割り当て。列は、状態、操作、キー（空白区切り）。
 Off	TurnOn	Zenkaku ImeOn
-Empty Typing Predicting Converting	TurnOff	Zenkaku
-Empty	TurnOff	ImeOff
+Empty Typing Predicting Converting	TurnOff	Zenkaku ImeOff
 Empty Typing	HiraganaMode	ImeOn
 Empty	InsertSpace	Space
 Empty	InsertOtherSpace	Shift+Space

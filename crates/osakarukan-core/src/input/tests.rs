@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use tempfile::TempDir;
@@ -29,6 +31,7 @@ impl Llm for Table {
             "かんじ" => &["漢字", "感じ"],
             "をかく" => &["を書く"],
             "かく" => &["書く", "描く"],
+            "かいぎし" => &["会議室"],
             other => &[other],
         };
         let found = found.iter().take(count).map(|s| s.to_string() + marks);
@@ -256,6 +259,30 @@ fn half_of_a_syllable_does_not_vanish_as_letters() {
     assert_eq!(k.shown(), "き|[ょ]");
     k.press("F9");
     assert_eq!(k.press("Enter"), "きょ");
+
+    // ほかの文字と同じ文節にあるとき
+    k.press("'kyoua Space Shift+Left Shift+Left Shift+Left");
+    assert_eq!(k.shown(), "[き]|ょうあ");
+    k.press("F10");
+    assert_eq!(k.shown(), "[き]|ょうあ");
+    k.press("Right F10");
+    assert_eq!(k.shown(), "き|[ょua]");
+    // 前の文節だけを確定した後
+    k.press("Escape Space Shift+Left Shift+Left Shift+Left");
+    assert_eq!(k.press("Ctrl+Down"), "き");
+    k.press("F10");
+    assert_eq!(k.press("Enter"), "ょua");
+}
+
+#[test]
+fn ime_off_commits_and_turns_off_while_typing() {
+    for keys in ["'kanji", "'kaigis Tab", "'kanji Space"] {
+        let mut k = Keyboard::new(Style::MsIme);
+        k.press(keys);
+        let shown = k.shown().replace(['[', ']'], "");
+        assert_eq!(k.press("ImeOff"), shown);
+        assert_eq!(k.input.state(), State::Off);
+    }
 }
 
 #[test]
@@ -1135,4 +1162,93 @@ fn private_and_disabled_input_leaves_no_connection() {
         k.press("'arigatou Enter");
         assert!(k.input.view().following.is_empty(), "{name}");
     }
+}
+
+/// 読みをそのまま返し、呼ばれた回数を数えるLLMの代わり。長すぎる読みは、本物と同じように失敗する。
+struct Counting(Arc<AtomicUsize>);
+
+impl Llm for Counting {
+    fn convert(
+        &self,
+        reading: &str,
+        _: &str,
+        _: usize,
+        _: Option<Instant>,
+    ) -> Result<Option<Vec<String>>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        anyhow::ensure!(reading.chars().count() <= MAX_READING, "長すぎる読み");
+        Ok(Some(vec![reading.to_string()]))
+    }
+
+    fn set_threads(&mut self, _: u32) {}
+}
+
+#[test]
+fn finished_parts_of_a_long_reading_are_not_converted_again() {
+    let mut k = Keyboard::new(Style::MsIme);
+    let count = Arc::new(AtomicUsize::new(0));
+    k.engine.converter.model = Box::new(Counting(count.clone()));
+    k.press(&format!("'{}", "a".repeat(130)));
+    assert_eq!(suggested(&mut k)[0].0, "あ".repeat(130));
+    assert_eq!(count.swap(0, Ordering::Relaxed), 3);
+    k.press("'a");
+    assert_eq!(suggested(&mut k)[0].0, "あ".repeat(131));
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn long_text_with_several_readings_can_be_reconverted() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.engine.converter.model = Box::new(Counting(Arc::default()));
+    k.engine.converter.dict = Some(dictionary(&[("かんじ", "漢字"), ("からじ", "漢字")]));
+    let text = "漢字".repeat(30);
+    let target = k.input.reconvert(&k.engine, &text, "").unwrap();
+    assert_eq!(target.unwrap().text, text);
+}
+
+#[test]
+fn passing_a_corrected_candidate_does_not_change_what_is_learned() {
+    let mut k = Keyboard::new(Style::MsIme);
+    let words = [
+        ("かんじ", "感じ"),
+        ("かんじ", "漢字"),
+        ("かんぎ", "歓喜"),
+        ("かく", "書く"),
+    ];
+    k.engine.converter.dict = Some(dictionary(&words));
+    touch(&mut k, "kanjiwokaku", &[('j', "g")]);
+    k.press("Space");
+    for wanted in ["[歓喜を]|書く", "[感じを]|書く"] {
+        let found = (0..9).any(|_| {
+            k.press("Space");
+            k.shown() == wanted
+        });
+        assert!(found, "{wanted}");
+    }
+    k.press("Enter");
+    assert_eq!(k.learned(), [("かんじ".into(), "感じ".into(), false)]);
+}
+
+#[test]
+fn a_word_chosen_in_another_application_is_not_disabled() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanji Space Space Enter");
+    let first = std::mem::replace(&mut k.input, Input::new(Style::MsIme).unwrap());
+    k.press("Zenkaku 'kaku Space Space Enter");
+    assert_eq!(k.learned().len(), 2);
+    k.input = first;
+    k.press("Ctrl+Shift+Backspace");
+    assert!(k.learned().iter().all(|(_, _, disabled)| !disabled));
+}
+
+#[test]
+fn a_conversion_moved_to_the_front_is_not_learned_as_a_part() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 「会議室」を覚えさせてから、その途中の読みで、変換も「会議室」になるとき
+    k.press("'kaigis Tab Enter");
+    let before = k.learned();
+    k.press("'kaigisi");
+    assert_eq!(suggested(&mut k), [("会議室".into(), Source::Llm)]);
+    assert_eq!(k.press("Tab Enter"), "会議室");
+    assert_eq!(k.learned(), before);
 }

@@ -164,8 +164,10 @@ pub struct Input {
     ahead: Option<Ahead>,
     /// `predictions`か`candidates`の中で選んでいる位置。
     selected: usize,
-    /// 直前のキーで確定し、学習した。
-    just_learned: bool,
+    /// `candidates`から選ぶ前の文節。
+    opened: Option<Segment>,
+    /// 直前のキーで確定し、学習したときの、その確定の番号。
+    just_learned: Option<u64>,
     /// 最近確定した文節。新しいものが後ろ。再変換だけに使い、保存しない。
     recent: VecDeque<Vec<Segment>>,
     /// カーソルの直前にある、確定した文節の表記。分からなければ`None`。
@@ -203,7 +205,8 @@ impl Input {
             corrected: 0..0,
             ahead: None,
             selected: 0,
-            just_learned: false,
+            opened: None,
+            just_learned: None,
             recent: VecDeque::new(),
             last: None,
             following: Vec::new(),
@@ -311,7 +314,7 @@ impl Input {
         };
         let at = usize::from(engine.is_midway(&reading, &self.predictions));
         let surface = surface_of(segments);
-        self.whole = Some((at, segments.clone()));
+        let mut whole = Some(segments.clone());
         let mut first = Prediction {
             reading,
             surface,
@@ -326,11 +329,13 @@ impl Input {
             if found.reading == first.reading {
                 // 学習した語の印と、選んだときの学習を残す
                 first = found;
-                self.whole = None;
+                whole = None;
             }
         }
-        self.predictions
-            .insert(at.min(self.predictions.len()), first);
+        // 同じ語を除いた後の数で決める
+        let at = at.min(self.predictions.len());
+        self.whole = whole.map(|segments| (at, segments));
+        self.predictions.insert(at, first);
     }
 
     /// 入力の途中で変換を出せるときの読み。子音だけを打ったところでは出さない。
@@ -374,7 +379,7 @@ impl Input {
             return self.state != State::Off && !is_half;
         }
         match self.keymap.command(self.state, press) {
-            Some(Command::DisableLastCommit) => self.just_learned,
+            Some(Command::DisableLastCommit) => self.just_learned.is_some(),
             Some(Command::InsertSpace) => !is_half,
             Some(_) => true,
             // 未確定の文字がある間は、アプリに余計なキーを渡さない
@@ -393,7 +398,7 @@ impl Input {
 
     fn handle(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
         let is_consumed = self.consumes(press);
-        self.just_learned = false;
+        let learned = self.just_learned.take();
         if !is_consumed {
             // ほかの場所での入力と比べないようにする
             self.drafts.clear();
@@ -413,6 +418,12 @@ impl Input {
             }
         }
         match command {
+            Some(Command::DisableLastCommit) => {
+                if let Some(commit) = learned {
+                    engine.disable_commit(commit)?;
+                }
+                Ok(Response::commit(""))
+            }
             Some(command) => self.run(engine, command),
             None => Ok(Response::commit("")),
         }
@@ -624,11 +635,8 @@ impl Input {
             | CycleKanaForm => self.change_form(command),
 
             DisableLearned => self.disable_learned(engine)?,
-            DisableLastCommit => {
-                if let Some(learning) = &mut engine.learning {
-                    learning.disable_last()?;
-                }
-            }
+            // `handle`で済ませている
+            DisableLastCommit => {}
         }
         Ok(Response::commit(commit))
     }
@@ -889,6 +897,7 @@ impl Input {
         self.segments.clear();
         self.candidates.clear();
         self.corrected = 0..0;
+        self.opened = None;
         self.ahead = None;
         self.cursor = 0;
         self.current = 0;
@@ -994,7 +1003,7 @@ impl Input {
 
     /// 次に来そうな語の`index`番目を選び、確定する。
     pub fn follow(&mut self, engine: &mut Engine, index: usize) -> Result<Response> {
-        self.just_learned = false;
+        self.just_learned = None;
         let chosen = self.following.get(index).cloned();
         let Some(chosen) = chosen.filter(|_| self.state == State::Empty) else {
             return Ok(Response::commit(""));
@@ -1128,6 +1137,7 @@ impl Input {
         self.current = index;
         self.candidates.clear();
         self.corrected = 0..0;
+        self.opened = None;
         self.selected = 0;
     }
 
@@ -1174,10 +1184,12 @@ impl Input {
 
     fn select(&mut self, engine: &mut Engine, index: usize) {
         self.selected = index;
+        // 「カンジヲ」や別の語を通り過ぎても、助詞などの区切りを失わない
+        let segment = &mut self.segments[self.current];
+        *segment = self.opened.get_or_insert_with(|| segment.clone()).clone();
         if self.corrected.contains(&index) {
             // 打った読みとは違う語なので、学習しない
             let surface = self.candidates[index].surface.clone();
-            let segment = &mut self.segments[self.current];
             *segment = Segment::plain(&segment.reading, surface, false);
             return;
         }
@@ -1193,24 +1205,13 @@ impl Input {
             self.focus(0);
         }
         let start = length_of(&self.segments[..self.current]);
+        let end = start + self.segments[self.current].reading.chars().count();
+        let typed = self.typed_between(start, end);
         let segment = &mut self.segments[self.current];
-        let end = start + segment.reading.chars().count();
-        let typed: String = self.letters[start..end]
-            .iter()
-            .map(|l| l.typed.as_str())
-            .collect();
         let hiragana = segment.reading.clone();
         let katakana = Mode::Katakana.show(&hiragana);
         let half = Mode::HalfKatakana.show(&hiragana);
         let now = &segment.surface;
-        let is_letters = matches!(
-            command,
-            Command::ToFullAlphanumeric | Command::ToHalfAlphanumeric
-        );
-        if is_letters && typed.is_empty() {
-            // 「きょ」の途中で区切った後ろ側。打ったキーは前の文節にあるので、文字を消さずに残す
-            return;
-        }
         let (surface, is_kana) = match command {
             Command::ToFullAlphanumeric => {
                 let forms = letter_cases(&typed).map(|text| to_full_width(&text));
@@ -1225,6 +1226,28 @@ impl Input {
         // 英数字は読みと結び付かないので学習しない
         *segment = Segment::plain(&segment.reading, surface, is_kana);
         self.focus(self.current);
+    }
+
+    /// `start`から`end`までの文字を打ったキー。
+    ///
+    /// 「きょ」の途中で区切ると、キーがどちらの文字のものか決まらないので、かなのままにする。
+    fn typed_between(&self, start: usize, end: usize) -> String {
+        let is_rest = |at: usize| self.letters.get(at).is_some_and(|l| l.typed.is_empty());
+        let mut typed = String::new();
+        let mut at = start;
+        while at < end {
+            let mut next = at + 1;
+            while is_rest(next) {
+                next += 1;
+            }
+            if is_rest(at) || next > end {
+                typed.extend(self.letters[at..next.min(end)].iter().map(|l| l.reading));
+            } else {
+                typed += &self.letters[at].typed;
+            }
+            at = next;
+        }
+        typed
     }
 
     fn disable_learned(&mut self, engine: &mut Engine) -> Result<()> {

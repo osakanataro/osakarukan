@@ -86,6 +86,8 @@ pub struct Learning {
     enabled: bool,
     dirty: bool,
     last_commit: Vec<Clause>,
+    /// 語を記録した確定の数。`last_commit`が、どの確定のものかを見分ける。
+    commits: u64,
     /// 調整ファイルの語。自分の学習の後に出す。保存する学習データには入れない。
     tuned: Vec<Clause>,
 }
@@ -116,6 +118,7 @@ impl Learning {
             enabled: true,
             dirty: false,
             last_commit: Vec::new(),
+            commits: 0,
             tuned: Vec::new(),
         })
     }
@@ -193,6 +196,7 @@ impl Learning {
         )?;
         transaction.commit()?;
         self.last_commit = usable;
+        self.commits += 1;
         self.dirty = true;
         Ok(())
     }
@@ -481,9 +485,9 @@ impl Learning {
         Ok(changed > 0)
     }
 
-    /// 直前の確定で記録した語があるか。
-    pub fn can_disable_last(&self) -> bool {
-        !self.last_commit.is_empty()
+    /// 直前の確定で語を記録していれば、その番号。
+    pub(crate) fn last_commit(&self) -> Option<u64> {
+        (!self.last_commit.is_empty()).then_some(self.commits)
     }
 
     /// 直前の確定で記録した語を無効にする。無効にした語を返す。

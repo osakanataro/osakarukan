@@ -1,5 +1,7 @@
 //! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
 
+use std::cell::RefCell;
+
 use anyhow::Result;
 use karukan_engine::RomajiConverter;
 
@@ -10,7 +12,14 @@ use crate::sentence::{self, Segment, Sentences};
 use crate::touch::{self, Near};
 use crate::tuning::{Slips, Tuning};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Converter, Source, reading};
+use crate::{Candidate, Converter, MAX_READING, Source, reading};
+
+/// 長い読みを分けて変換した1つ分。
+struct Part {
+    reading: String,
+    context: String,
+    surface: String,
+}
 
 pub struct Engine {
     pub converter: Converter,
@@ -20,6 +29,8 @@ pub struct Engine {
     correction: bool,
     following: bool,
     slips: Slips,
+    /// 長い読みの、すでに変換した部分。打つたびに、初めから変換し直さないようにする。
+    parts: RefCell<Vec<Part>>,
 }
 
 impl Engine {
@@ -33,6 +44,7 @@ impl Engine {
             correction: false,
             following: false,
             slips: Slips::default(),
+            parts: RefCell::default(),
         }
     }
 
@@ -90,7 +102,40 @@ impl Engine {
 
     /// 文を変換し、文節に分けて返す。`context`は入力位置より前の文。
     pub fn convert(&self, reading: &str, context: &str) -> Result<Vec<Segment>> {
+        if reading.chars().count() <= MAX_READING {
+            // 長い入力は終わっているので、もう持たない
+            self.parts.borrow_mut().clear();
+        }
         self.sentences(|s| s.convert(reading, context))
+    }
+
+    /// LLMの最善の変換。分けて変換する長さちょうどの読みは、結果を覚えて使い回す。
+    fn best(&self, reading: &str, context: &str) -> Result<String> {
+        const KEPT: usize = 32;
+        let is_part = reading.chars().count() == MAX_READING;
+        if is_part {
+            let parts = self.parts.borrow();
+            let found = parts
+                .iter()
+                .find(|part| part.reading == reading && part.context == context);
+            if let Some(part) = found {
+                return Ok(part.surface.clone());
+            }
+        }
+        let best = self.converter.best(reading, context, None)?;
+        let surface = best.unwrap_or_else(|| reading.to_string());
+        if is_part {
+            let mut parts = self.parts.borrow_mut();
+            if parts.len() == KEPT {
+                parts.remove(0);
+            }
+            parts.push(Part {
+                reading: reading.into(),
+                context: context.into(),
+                surface: surface.clone(),
+            });
+        }
+        Ok(surface)
     }
 
     /// `index`番目の文節の候補。今の表記が先頭になる。
@@ -174,7 +219,9 @@ impl Engine {
         if known.is_none() {
             let readings = reading::guess(text, dictionary, READINGS);
             if readings.len() > 1 {
-                for reading in &readings {
+                // 長すぎる読みは、LLMでは比べられない
+                let is_short = |reading: &&String| reading.chars().count() <= MAX_READING;
+                for reading in readings.iter().filter(is_short) {
                     if self.converter.best(reading, context, None)?.as_deref() == Some(text) {
                         known = Some(reading.clone());
                         break;
@@ -186,23 +233,37 @@ impl Engine {
         Ok(known.map(|reading| sentence::split(&reading, text, dictionary)))
     }
 
-    /// 確定した文節のうち、利用者が選んだものを学習する。学習したら`true`。
-    pub fn commit(&mut self, segments: &[Segment], private: bool) -> Result<bool> {
+    /// 確定した文節のうち、利用者が選んだものを学習する。学習したら、その確定の番号を返す。
+    pub fn commit(&mut self, segments: &[Segment], private: bool) -> Result<Option<u64>> {
         self.learn(&sentence::lessons(segments), private)
     }
 
-    /// 確定した予測を学習する。学習したら`true`。
-    pub fn commit_prediction(&mut self, prediction: &Prediction, private: bool) -> Result<bool> {
+    /// 確定した予測を学習する。学習したら、その確定の番号を返す。
+    pub fn commit_prediction(
+        &mut self,
+        prediction: &Prediction,
+        private: bool,
+    ) -> Result<Option<u64>> {
         let clause = Clause::new(prediction.reading.as_str(), prediction.surface.as_str());
         self.learn(&[clause], private)
     }
 
-    fn learn(&mut self, clauses: &[Clause], private: bool) -> Result<bool> {
+    fn learn(&mut self, clauses: &[Clause], private: bool) -> Result<Option<u64>> {
         let Some(learning) = &mut self.learning else {
-            return Ok(false);
+            return Ok(None);
         };
         learning.record(clauses, private)?;
-        Ok(learning.can_disable_last())
+        Ok(learning.last_commit())
+    }
+
+    /// `commit`番目の確定で学習した語を無効にする。その後に別の確定があれば、何もしない。
+    pub(crate) fn disable_commit(&mut self, commit: u64) -> Result<()> {
+        if let Some(learning) = &mut self.learning
+            && learning.last_commit() == Some(commit)
+        {
+            learning.disable_last()?;
+        }
+        Ok(())
     }
 
     /// 打ち直しから分かった打ち間違いを記録する。変換と予測には使わない。
@@ -292,10 +353,7 @@ impl Engine {
     }
 
     fn sentences<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> Result<T> {
-        let llm = |reading: &str, context: &str| {
-            let best = self.converter.best(reading, context, None)?;
-            Ok(best.unwrap_or_else(|| reading.to_string()))
-        };
+        let llm = |reading: &str, context: &str| self.best(reading, context);
         run(&Sentences {
             learning: self.learning.as_ref(),
             user: self.user.as_ref(),
