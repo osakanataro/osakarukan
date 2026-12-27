@@ -68,11 +68,22 @@ thread_local! {
 }
 
 /// 候補のウィンドウと、その持ち主（入力先のウィンドウ）。
-pub struct Window(Cell<HWND>, Cell<HWND>);
+pub struct Window(Cell<HWND>, Cell<HWND>, Cell<u32>);
 
 impl Window {
     pub fn new() -> Self {
-        Self(Cell::default(), Cell::default())
+        Self(Cell::default(), Cell::default(), Cell::default())
+    }
+
+    /// 今の候補の番号。隠すか、新しい候補を出すと進む。
+    pub fn number(&self) -> u32 {
+        self.2.get()
+    }
+
+    /// これより前に尋ねた位置が後から届いても、出さないようにする。
+    pub fn renew(&self) -> u32 {
+        self.2.set(self.2.get().wrapping_add(1));
+        self.2.get()
     }
 
     /// `place`（文字の位置）の下に出す。
@@ -130,6 +141,7 @@ impl Window {
     }
 
     pub fn hide(&self) {
+        self.renew();
         if !self.0.get().is_invalid() {
             let _ = unsafe { ShowWindow(self.0.get(), SW_HIDE) };
         }

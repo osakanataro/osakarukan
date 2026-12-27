@@ -508,19 +508,33 @@ fn types_into_an_application_without_registration() {
     while app.key(ESCAPE) {}
 
     // 確定した後の表示をアプリが断っても、確定した文字は1回だけ入る
-    app.type_keys("ai");
-    assert!(app.key(SPACE));
-    let converted = app.text();
-    field::fail_at(2);
-    assert!(app.key(b'U'.into()));
-    assert_eq!(app.text(), format!("{converted}う"));
+    for refused in [1, 2] {
+        app.type_keys("ai");
+        assert!(app.key(SPACE));
+        let converted = app.text();
+        field::fail_at(refused);
+        assert!(app.key(b'U'.into()));
+        assert_eq!(app.text(), format!("{converted}う"));
+        assert!(app.key(ESCAPE));
+        assert_eq!(app.text(), converted);
+        app.choose(
+            before.encode_utf16().count() as i32,
+            converted.encode_utf16().count() as i32,
+        );
+        clear(&app);
+        assert_eq!(app.text(), before);
+    }
+
+    // 未確定の文字を作れなかったキーを、変換プロセスだけが持ち続けない
+    field::refuse(true);
+    let sink: ITfKeyEventSink = app.service.cast().unwrap();
+    let (key, none) = (WPARAM(b'A'.into()), LPARAM(0));
+    assert!(unsafe { sink.OnKeyDown(&app.seen, key, none) }.is_err());
+    field::refuse(false);
+    assert_eq!(app.text(), before);
+    app.type_keys("u");
+    assert_eq!(app.text(), format!("{before}う"));
     assert!(app.key(ESCAPE));
-    assert_eq!(app.text(), converted);
-    app.choose(
-        before.encode_utf16().count() as i32,
-        converted.encode_utf16().count() as i32,
-    );
-    clear(&app);
     assert_eq!(app.text(), before);
 
     // 候補から選ぶと学習し、次は先頭に印付きで出る

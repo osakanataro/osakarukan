@@ -19,6 +19,12 @@ pub type Scopes = Rc<RefCell<Vec<InputScope>>>;
 
 thread_local! {
     static FAIL: Cell<u32> = const { Cell::new(0) };
+    static REFUSE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// 成功と答えながら、未確定の文字を作らせないようにする。
+pub fn refuse(is_refusing: bool) {
+    REFUSE.set(is_refusing);
 }
 
 /// これから`count`回目にカーソルを動かすとき、1回だけ断る。
@@ -197,6 +203,9 @@ impl ITfContextComposition_Impl for Field_Impl {
         range: Ref<ITfRange>,
         sink: Ref<ITfCompositionSink>,
     ) -> Result<ITfComposition> {
+        if REFUSE.get() {
+            return Err(windows::core::Error::empty());
+        }
         let real = self.real::<ITfContextComposition>()?;
         unsafe { real.StartComposition(cookie, range.ok()?, sink.ok()?) }
     }

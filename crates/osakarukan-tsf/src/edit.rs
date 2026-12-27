@@ -49,21 +49,24 @@ fn request(
 
 /// 文章を書き換える。すぐに反映できないアプリでは、できるようになったときに反映させる。
 ///
-/// 途中まで書き換えてから失敗したら、同じ文字が2回入らないように、やり直さない。
+/// 書き換えを始めてから失敗したら、同じ文字が2回入らないように、やり直さない。
 fn write(
     context: &ITfContext,
     client: u32,
-    has_changed: &Cell<bool>,
     work: impl Fn(u32) -> Result<()> + 'static,
 ) -> Result<()> {
     let work = Rc::new(work);
+    let has_begun = Rc::new(Cell::new(false));
     let run = |flags| {
-        let work = work.clone();
-        let work = Box::new(move |cookie| work(cookie));
+        let (work, begun) = (work.clone(), has_begun.clone());
+        let work = Box::new(move |cookie| {
+            begun.set(true);
+            work(cookie)
+        });
         request(context, client, flags | TF_ES_READWRITE, work)
     };
     run(TF_ES_SYNC).or_else(|error| {
-        if has_changed.get() {
+        if has_begun.get() {
             return Err(error);
         }
         run(TF_ES_ASYNCDONTCARE)
@@ -86,6 +89,35 @@ impl Turn {
     pub fn end(&self) -> bool {
         self.number.set(self.number.get().wrapping_add(1));
         self.waiting.get() > 0
+    }
+}
+
+/// 後回しになったかもしれない、1つの書き込み。行われても、行われずに捨てられても、数を戻す。
+struct Waiting {
+    turn: Rc<Turn>,
+    /// 行う前なら`None`、後回しにした後なら`Some(true)`。
+    is_late: Cell<Option<bool>>,
+}
+
+impl Waiting {
+    /// 書き込みを頼んだ後に、まだ行われていなければ数える。
+    fn count(&self) {
+        if self.is_late.get().is_none() {
+            self.is_late.set(Some(true));
+            self.turn.waiting.set(self.turn.waiting.get() + 1);
+        }
+    }
+
+    fn done(&self) {
+        if self.is_late.replace(Some(false)) == Some(true) {
+            self.turn.waiting.set(self.turn.waiting.get() - 1);
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.done();
     }
 }
 
@@ -116,26 +148,23 @@ pub fn update(
     };
     let (shown, now, number) = (reply.clone(), turn.clone(), turn.number.get());
     let own = composition.borrow().clone();
-    // 行う前なら`None`、後回しにした後なら`Some(true)`
-    let is_late = Rc::new(Cell::new(None));
-    let late = is_late.clone();
+    let waiting = Rc::new(Waiting {
+        turn: turn.clone(),
+        is_late: Cell::default(),
+    });
+    let begun = waiting.clone();
     let work = move |cookie| {
-        if late.replace(Some(false)) == Some(true) {
-            now.waiting.set(now.waiting.get() - 1);
-        }
+        begun.done();
         if now.number.get() == number {
             editor.apply(cookie, &shown)
         } else {
             editor.commit_only(cookie, &shown, own.clone())
         }
     };
-    match write(context, client, &has_changed, work) {
+    match write(context, client, work) {
         Err(_) if has_changed.get() => Ok(false),
         Ok(()) => {
-            if is_late.get().is_none() {
-                is_late.set(Some(true));
-                turn.waiting.set(turn.waiting.get() + 1);
-            }
+            waiting.count();
             Ok(true)
         }
         Err(error) => Err(error),
@@ -178,7 +207,7 @@ pub fn finish(client: u32, composition: ITfComposition) -> Result<()> {
         let _ = marks.Clear(cookie, &composition.GetRange()?);
         composition.EndComposition(cookie)
     };
-    write(&context, client, &Cell::new(false), work)
+    write(&context, client, work)
 }
 
 /// 選んでいる文節の始まり（UTF-16での位置）。
@@ -268,18 +297,23 @@ impl Editor {
         if let Some(Again::Replace { text, before }) = &reply.again {
             self.adopt(cookie, text, *before)?;
         }
+        let text: String = reply.screen.parts.iter().map(|p| p.text.as_str()).collect();
         if !reply.commit.is_empty() {
             let range = self.write(cookie, &reply.commit)?;
-            unsafe {
-                self.context
-                    .GetProperty(&GUID_PROP_ATTRIBUTE)?
-                    .Clear(cookie, &range)?;
-                range.Collapse(cookie, TF_ANCHOR_END)?;
-            }
-            self.select(cookie, range)?;
+            // 印やカーソルを直せなくても、必ず終える。終えないと、次のキーが確定した文字を置き換える
+            let is_at_end = unsafe {
+                if let Ok(marks) = self.context.GetProperty(&GUID_PROP_ATTRIBUTE) {
+                    let _ = marks.Clear(cookie, &range);
+                }
+                range.Collapse(cookie, TF_ANCHOR_END).is_ok()
+            };
+            let is_moved = is_at_end && self.select(cookie, range.clone()).is_ok();
             self.finish(cookie)?;
+            if is_at_end && !is_moved && !text.is_empty() {
+                // カーソルが動かなくても、続きは確定した文字の後ろに入れる
+                *self.composition.borrow_mut() = Some(self.compose(cookie, &range)?);
+            }
         }
-        let text: String = reply.screen.parts.iter().map(|p| p.text.as_str()).collect();
         if text.is_empty() {
             if self.composition.borrow().is_some() {
                 self.write(cookie, "")?;
@@ -570,5 +604,32 @@ fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {
         let found = std::slice::from_raw_parts(list, count as usize).to_vec();
         CoTaskMemFree(Some(list.cast()));
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_are_counted_until_they_run_or_are_dropped() {
+        let turn = Rc::new(Turn::default());
+        let write = || {
+            let is_late = Cell::default();
+            let turn = turn.clone();
+            Rc::new(Waiting { turn, is_late })
+        };
+        let (ran, forgotten, at_once) = (write(), write(), write());
+        at_once.done();
+        for write in [&ran, &forgotten, &at_once] {
+            write.count();
+        }
+        assert_eq!(turn.waiting.get(), 2);
+        ran.done();
+        assert!(turn.end());
+        drop(forgotten);
+        assert!(!turn.end());
+        drop((ran, at_once));
+        assert!(!turn.end());
     }
 }

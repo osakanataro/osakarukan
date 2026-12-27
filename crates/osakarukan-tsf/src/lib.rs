@@ -28,7 +28,7 @@ use windows::Win32::System::Com::{IClassFactory, IClassFactory_Impl};
 use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleFileNameW};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::TextServices::ITfTextInputProcessorEx;
-use windows::core::{BOOL, Error, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
+use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, Result, implement};
 
 /// このテキストサービスのID。登録の内容と結び付くので変えない。
 pub const CLSID: GUID = GUID::from_u128(0x4da9ee93_cda2_401e_a2b5_ffb450ac8938);
@@ -69,8 +69,14 @@ impl Drop for Alive {
 }
 
 /// パニックをエラーに変える。アプリを巻き込んで落とさないため。
+///
+/// アプリが成功と答えながら何も渡さなかったときの、番号が「成功」のエラーも、失敗と伝わるようにする。
 fn guard<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err(Error::from(E_FAIL)))
+    let result = catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err(E_FAIL.into()));
+    result.map_err(|error| match error.code() {
+        code if code.is_ok() => E_FAIL.into(),
+        _ => error,
+    })
 }
 
 fn code(result: Result<()>) -> HRESULT {

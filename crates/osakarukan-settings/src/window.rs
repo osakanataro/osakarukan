@@ -5,11 +5,11 @@ use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use osakarukan_ipc::pipe::TEST_NAME;
+use osakarukan_ipc::pipe::{TEST_NAME, may_start_server};
 use osakarukan_ipc::{Learned, Manage, Page, Preferences, Report, Status, Word};
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-    SYSTEMTIME, WPARAM,
+    COLORREF, CloseHandle, E_ACCESSDENIED, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HINSTANCE,
+    HWND, LPARAM, LRESULT, RECT, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -114,8 +114,17 @@ struct Window {
 fn is_open(only: &HSTRING) -> Result<bool> {
     unsafe {
         // プロセスが終わるまで持ち続ける
-        let _ = CreateMutexW(None, false, only)?;
+        let held = match CreateMutexW(None, false, only) {
+            Ok(held) => held,
+            // 管理者として開かれた画面のもの。その画面では何も変えられないので、こちらも開く
+            Err(error) if error.code() == E_ACCESSDENIED => return Ok(false),
+            Err(error) => return Err(error),
+        };
         if GetLastError() != ERROR_ALREADY_EXISTS {
+            if !may_start_server() {
+                // 管理者として開くと使えないので、普通に開くじゃまをしない
+                let _ = CloseHandle(held);
+            }
             return Ok(false);
         }
         if let Ok(other) = FindWindowW(only, None) {

@@ -18,7 +18,7 @@ use windows::Win32::UI::TextServices::{
     ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TS_SS_NOHIDDENTEXT,
     TS_SS_TRANSITORY,
 };
-use windows::core::{BOOL, GUID, IUnknownImpl, Interface, Ref, Result, implement};
+use windows::core::{BOOL, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
 
 use crate::connection::{Connection, Later};
 use crate::edit::{self, Composition, Field, Marks, Turn};
@@ -293,6 +293,7 @@ impl TextService_Impl {
 
     fn show(&self, context: &ITfContext, active: &Active, reply: Rc<Reply>) -> Result<()> {
         self.late.stop();
+        self.window.renew();
         let sink: ITfCompositionSink = self.to_interface();
         let shown = edit::update(
             context,
@@ -303,6 +304,10 @@ impl TextService_Impl {
             active.marks,
             &reply,
         );
+        if shown.is_err() && (!reply.commit.is_empty() || !reply.screen.is_typing()) {
+            // 終わったはずの文字が未確定のまま残ると、次のキーで消えるので、見えているまま終える
+            self.end_composition();
+        }
         if !matches!(shown, Ok(true)) && self.composition.borrow().is_none() {
             // アプリに出せなかった文字を、変換プロセスだけが持ち続けないようにする
             self.window.hide();
@@ -361,11 +366,13 @@ impl TextService_Impl {
             return Ok(());
         }
         let (window, shown) = (self.window.clone(), reply.clone());
+        let number = window.renew();
         // まだ出していなければ`None`、文字の位置に出せたら`Some(true)`
         let is_placed = Rc::new(Cell::new(None));
         let placed = is_placed.clone();
         let show = move |place: Option<RECT>| {
-            if place.is_some() || placed.get().is_none() {
+            // 答えを待つ間に、確定したり、別の候補に替わったりしていることがある
+            if window.number() == number && (place.is_some() || placed.get().is_none()) {
                 placed.set(Some(place.is_some()));
                 window.show(&shown.screen, place.unwrap_or_else(edit::pointer));
             }
@@ -528,10 +535,18 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
 
 impl ITfCompositionSink_Impl for TextService_Impl {
     /// アプリの側から未確定の状態を終えられた。文字はアプリに残るので、こちらの状態だけを消す。
-    fn OnCompositionTerminated(&self, _: u32, _: Ref<ITfComposition>) -> Result<()> {
+    fn OnCompositionTerminated(&self, _: u32, ended: Ref<ITfComposition>) -> Result<()> {
         guard(|| {
-            let ended = self.composition.borrow_mut().take();
-            if ended.is_some() {
+            let current = self.composition.borrow().clone();
+            // 前の欄に残した文字のことなら、今の入力を終えない
+            let is_current = match (&current, ended.as_ref()) {
+                (Some(current), Some(ended)) => {
+                    current.cast::<IUnknown>()? == ended.cast::<IUnknown>()?
+                }
+                (current, _) => current.is_some(),
+            };
+            if is_current {
+                self.composition.take();
                 self.late.stop();
                 self.window.hide();
                 self.turn.end();

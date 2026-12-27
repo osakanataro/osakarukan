@@ -296,16 +296,21 @@ impl State {
 
     /// 候補が`before`から替わっていれば、触れている指では選ばせない。
     fn drop_stale(&mut self, before: &[String]) {
-        if self.drag.is_some() && self.texts() != before {
-            self.drag = self.drag.map(|drag| Drag {
-                is_stale: true,
-                ..drag
-            });
+        let is_changed = self.drag.is_some() && self.texts() != before;
+        if let Some(drag) = &mut self.drag {
+            drag.is_stale |= is_changed;
         }
     }
 
     /// 候補を並べ直し、選んでいるものが見えるように送る。
+    ///
+    /// 触れている間に位置が変われば、指の下の候補が触れたときと違うので、選ばせない。
     fn arrange_items(&mut self) {
+        let places = |state: &Self| {
+            let rights = state.items.iter().map(|area| area.right);
+            (state.scroll, rights.collect::<Vec<_>>())
+        };
+        let before = places(self);
         let mut left = self.bar().left;
         self.items.clear();
         for text in self.texts() {
@@ -321,6 +326,10 @@ impl State {
         self.scroll = 0.0;
         if let Some(area) = self.screen.selected.and_then(|index| self.items.get(index)) {
             self.scroll = (area.right - self.bar().right).max(0.0);
+        }
+        let is_moved = places(self) != before;
+        if let Some(drag) = &mut self.drag {
+            drag.is_stale |= is_moved;
         }
     }
 
@@ -388,12 +397,12 @@ impl State {
         self.arrange_items();
     }
 
-    /// パスワードの欄に移ったか、離れた。
-    fn set_password(&mut self, is_password: bool) {
+    /// パスワードの欄に移ったか、離れた。変わったら`true`。
+    fn set_password(&mut self, is_password: bool) -> bool {
         // 答えが届く前に、ほかの欄に移っていることがある
         let is_password = is_password && !self.focused;
         if self.is_password == is_password {
-            return;
+            return false;
         }
         let before = self.texts();
         self.is_password = is_password;
@@ -413,6 +422,7 @@ impl State {
         };
         self.board.set_look(look);
         self.arrange_items();
+        true
     }
 
     /// 触れた候補を選ぶキー。予測は、選んでいる状態にしてから番号で確定する。
@@ -667,6 +677,8 @@ impl App {
                     self.place_button();
                 }
             }
+            // 置いた先の画面の拡大率が違った
+            WM_DPICHANGED => self.place_button(),
             _ => return false,
         }
         true
@@ -798,7 +810,10 @@ impl App {
         }
         let is_known = state.focused || caret.is_some();
         if is_known {
-            state.set_password(false);
+            // 出したままのキーの色や表示も、欄に合わせて直す
+            if state.set_password(false) {
+                self.redraw();
+            }
         } else if (state.enabled || state.is_shown)
             && (state.is_password || (is_active() && (is_touching || state.is_shown)))
         {
