@@ -98,6 +98,60 @@ class ImeServiceTest {
         assertEquals(before, isOn())
     }
 
+    /** 「変換」や「英数」でも、押し続けて何度も切り替わらない。候補は、押し続けて送れる。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun holdingOtherSwitchKeysActsOnce() {
+        val field = open()
+        val service = field.service
+        val on = Preferences("atok", learning = true, prediction = true, following = false)
+        Engine.request(Protocol.set(on))
+        fun isOn() = ReflectionHelpers.getField<Boolean>(service, "isOn")
+        fun hold(code: Int, times: Int) {
+            for (count in 0 until times) {
+                assertTrue(service.onKeyDown(code, KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, count)))
+            }
+            service.onKeyUp(code, KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        val before = isOn()
+        hold(KeyEvent.KEYCODE_HENKAN, 4)
+        assertEquals(!before, isOn())
+        hold(KeyEvent.KEYCODE_HENKAN, 4)
+        assertEquals(before, isOn())
+        // 半角英数に1回だけ替わる
+        hold(KeyEvent.KEYCODE_EISU, 4)
+        field.type("a")
+        hold(KeyEvent.KEYCODE_EISU, 1)
+        field.press("Enter")
+        assertEquals("a", "${field.editor.text}")
+
+        Engine.request(Protocol.set(on.copy(style = "ms-ime")))
+        fun converted(times: Int): String {
+            field.editor.setText("")
+            field.type("kanji")
+            hold(KeyEvent.KEYCODE_HENKAN, times)
+            val text = "${field.editor.text}"
+            field.press("Escape")
+            field.press("Escape")
+            return text
+        }
+        assertTrue(converted(1) != converted(3))
+    }
+
+    /** 画面を回転したときなど、同じ欄が始め直されても、打っていた文字が残る。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun typedTextRemainsWhenTheFieldRestarts() {
+        val field = open()
+        field.type("kyou")
+        assertEquals("きょう", "${field.editor.text}")
+        val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        field.service.onStartInput(info, true)
+        field.service.onStartInputView(info, true)
+        field.type("a")
+        assertEquals("きょうあ", "${field.editor.text}")
+    }
+
     /** よく続けて使う語が、確定した直後に出る。触れると入り、カーソルを移すと消える。 */
     @Test
     @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")

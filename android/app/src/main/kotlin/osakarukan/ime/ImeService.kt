@@ -40,6 +40,9 @@ class ImeService : InputMethodService() {
 
     /** 押したときに処理したキー。離したことも、アプリに伝えない。 */
     private val held = mutableSetOf<Int>()
+
+    /** 最後に押したキーは、押し続けても1回だけ働く。 */
+    private var isOnce = false
     private var isBarShown = false
     private val hideBar = Runnable {
         if (isBarShown) {
@@ -60,6 +63,8 @@ class ImeService : InputMethodService() {
         isAllowed = isJapaneseField(attribute.inputType)
         if (Host.state == Host.State.FAILED) Host.load(this)
         isPrivate = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        // 画面の回転などで同じ欄が始め直されたら、アプリに残る文字を終えてから、続きを打てるようにする
+        if (restarting) composer.finish()
         if (Host.state == Host.State.READY) composer.reset()
         anchor = null
         area?.anchor = null
@@ -103,8 +108,13 @@ class ImeService : InputMethodService() {
             return true
         }
         val key = Keys.name(code, event.metaState, event::getUnicodeChar)
-        // 押し続けている間に、何度も切り替えない
-        if (key == "Zenkaku" && event.repeatCount > 0 && code in held) return true
+        if (event.repeatCount == 0) {
+            // 「変換」は、入力がなければ切り替えや再変換に、あれば候補を送るのに使う
+            isOnce = key != null &&
+                (Keys.isSwitch(key) || key.endsWith("Henkan") && !composer.isComposing)
+        } else if (isOnce && code in held) {
+            return true
+        }
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
         val isPlain = !isOn && key?.length == 1
         if (key != null && !isPlain && isAllowed && Host.state == Host.State.READY) {

@@ -15,7 +15,8 @@ internal class Composer(
     private val show: (Screen) -> Unit,
 ) {
     /** アプリに未確定の文字がある。 */
-    private var isComposing = false
+    var isComposing = false
+        private set
 
     /** 最後に確定した文字。カーソルがその直後にあるかを調べる。 */
     private var last = ""

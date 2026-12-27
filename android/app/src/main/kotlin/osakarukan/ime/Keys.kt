@@ -29,6 +29,10 @@ internal object Keys {
     )
 
     /** Googlebookで、ほかの言語やキーボードに切り替えるキー。 */
+    /** 入力の仕方を切り替えるキーか。押し続けている間に、何度も切り替えない。 */
+    fun isSwitch(name: String) =
+        name.substringAfterLast('+') in setOf("Zenkaku", "Eisu", "Hiragana", "Muhenkan")
+
     fun isNextKeyboard(code: Int, meta: Int): Boolean {
         val both = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
         val others = KeyEvent.META_ALT_ON or KeyEvent.META_META_ON
