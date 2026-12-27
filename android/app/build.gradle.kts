@@ -13,8 +13,8 @@ android {
         applicationId = "net.osakana.osakarukan"
         minSdk = 29
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.0.2"
+        versionCode = 5
+        versionName = "0.0.3"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
@@ -22,7 +22,7 @@ android {
         // 試すための版。配布した版と並べて入れられ、互いの設定と学習に触れない
         debug {
             applicationIdSuffix = ".tune"
-            versionNameSuffix = "-tune.11"
+            versionNameSuffix = "-tune"
         }
         // 調整中の版を配布用の署名で作るときの識別符。build-release.ps1の-Tagで指定する
         release {
