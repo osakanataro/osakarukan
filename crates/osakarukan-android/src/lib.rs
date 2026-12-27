@@ -96,6 +96,12 @@ extern "system" fn Java_osakarukan_ime_Engine_prepare(_: JNIEnv, _: JClass, sugg
     with_session(|session| session.prepare(suggests != 0));
 }
 
+/// 変換した後に手が空いたら、候補を求めておく。
+#[unsafe(no_mangle)]
+extern "system" fn Java_osakarukan_ime_Engine_prepareCandidates(_: JNIEnv, _: JClass) {
+    with_session(Session::prepare_candidates);
+}
+
 /// 学習を保存する。
 #[unsafe(no_mangle)]
 extern "system" fn Java_osakarukan_ime_Engine_save(_: JNIEnv, _: JClass) {

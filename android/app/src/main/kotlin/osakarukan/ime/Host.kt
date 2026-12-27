@@ -16,9 +16,13 @@ internal object Host {
     /** 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。 */
     private const val SAVE_AFTER = 1000L
 
+    /** 変換してから、候補を前もって求めるまでの時間。すぐに確定するときは求めない。 */
+    private const val AHEAD_AFTER = 100L
+
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val save = Runnable { worker.execute(Engine::save) }
+    private val ahead = Runnable { worker.execute(Engine::prepareCandidates) }
 
     @Volatile
     var state: State? = null
@@ -73,6 +77,8 @@ internal object Host {
             if (key == latest) Engine.prepare(suggest != null)
             if (suggest != null) main.post { if (key == latest) suggest() }
         }
+        main.removeCallbacks(ahead)
+        main.postDelayed(ahead, AHEAD_AFTER)
         main.removeCallbacks(save)
         main.postDelayed(save, SAVE_AFTER)
     }

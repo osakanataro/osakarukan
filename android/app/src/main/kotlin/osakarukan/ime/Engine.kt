@@ -22,6 +22,10 @@ internal object Engine {
     @JvmStatic
     external fun prepare(suggests: Boolean)
 
+    /** 変換した後に手が空いたら、候補を求めておく。変換中でなければ何もしない。 */
+    @JvmStatic
+    external fun prepareCandidates()
+
     @JvmStatic
     external fun save()
 }

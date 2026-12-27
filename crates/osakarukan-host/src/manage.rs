@@ -95,6 +95,10 @@ impl Store {
         inputs: &mut HashMap<u64, Input>,
         request: Manage,
     ) -> Answer {
+        // 学習や設定が変わると、候補も変わる
+        for input in inputs.values_mut() {
+            input.drop_candidates_ahead();
+        }
         // 画面に出すので、原因の説明は付けず、何ができなかったかだけを返す
         self.run(engine, inputs, request)
             .map_err(|error| error.to_string())

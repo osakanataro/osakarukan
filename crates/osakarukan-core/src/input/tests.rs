@@ -837,6 +837,45 @@ fn the_first_conversion_leads_the_predictions() {
 }
 
 #[test]
+fn candidates_prepared_ahead_are_the_same() {
+    let shown = |keyboard: &Keyboard| (keyboard.shown(), keyboard.input.view().candidates);
+    for keys in [
+        "'kanjiwokaku Space",
+        "'kanjiwokaku Space Right",
+        "'kanji Space F7",
+    ] {
+        let mut usual = Keyboard::new(Style::MsIme);
+        usual.press(keys);
+        usual.press("Space");
+        let mut ahead = Keyboard::new(Style::MsIme);
+        ahead.press(keys);
+        ahead.input.prepare_candidates(&ahead.engine).unwrap();
+        // 求めただけでは、画面は変わらない
+        assert!(ahead.input.view().candidates.is_empty());
+        assert!(!ahead.input.can_prepare_candidates());
+        ahead.press("Space");
+        assert_eq!(shown(&ahead), shown(&usual), "{keys}");
+    }
+}
+
+#[test]
+fn candidates_prepared_ahead_are_not_used_for_another_clause() {
+    let mut keyboard = Keyboard::new(Style::MsIme);
+    assert!(!keyboard.input.can_prepare_candidates());
+    keyboard.press("'kanji");
+    assert!(!keyboard.input.can_prepare_candidates());
+    keyboard.press("Space");
+    keyboard.input.prepare_candidates(&keyboard.engine).unwrap();
+    // 確定して、別の語を変換する
+    keyboard.press("Enter 'kaku Space");
+    assert!(keyboard.input.can_prepare_candidates());
+    keyboard.press("Space");
+    let found = keyboard.input.view().candidates;
+    assert!(found.iter().any(|c| c.surface == "描く"));
+    assert!(found.iter().all(|c| c.surface != "感じ"));
+}
+
+#[test]
 fn a_learned_word_keeps_its_mark_as_the_first_conversion() {
     let mut keyboard = Keyboard::new(Style::MsIme);
     keyboard.press("'kanji Space Space Enter");

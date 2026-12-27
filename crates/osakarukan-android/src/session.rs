@@ -77,6 +77,14 @@ impl Session {
         }
     }
 
+    /// 変換した後に手が空いたら、候補を求めておく。
+    pub fn prepare_candidates(&mut self) {
+        for input in self.inputs.values_mut() {
+            // 求められなくても、一覧を開いたときに求める
+            let _ = input.prepare_candidates(&self.engine);
+        }
+    }
+
     pub fn save(&mut self) {
         if let Some(learning) = &mut self.engine.learning {
             // 保存できなくても入力は続けられる。次の機会にもう一度試す

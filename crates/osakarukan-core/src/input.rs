@@ -110,6 +110,15 @@ pub struct View {
     pub following: Vec<String>,
 }
 
+/// 前もって求めた候補と、そのときの状態。
+struct Ahead {
+    segments: Vec<Segment>,
+    current: usize,
+    context: String,
+    candidates: Vec<Candidate>,
+    corrected: Range<usize>,
+}
+
 /// 読みの1文字。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Letter {
@@ -154,6 +163,7 @@ pub struct Input {
     candidates: Vec<Candidate>,
     /// `candidates`のうち、押し間違いを直したものの範囲。
     corrected: Range<usize>,
+    ahead: Option<Ahead>,
     /// `predictions`か`candidates`の中で選んでいる位置。
     selected: usize,
     /// 直前のキーで確定し、学習した。
@@ -193,6 +203,7 @@ impl Input {
             current: 0,
             candidates: Vec::new(),
             corrected: 0..0,
+            ahead: None,
             selected: 0,
             just_learned: false,
             recent: VecDeque::new(),
@@ -254,6 +265,40 @@ impl Input {
             self.prepared = Some((reading, segments));
         }
         Ok(())
+    }
+
+    /// 変換した後の合間に、選んでいる文節の候補を求めておき、一覧を開くときの待ち時間をなくす。
+    pub fn prepare_candidates(&mut self, engine: &Engine) -> Result<()> {
+        if !self.can_prepare_candidates() {
+            return Ok(());
+        }
+        let (candidates, corrected) = self.find_candidates(engine)?;
+        self.ahead = Some(Ahead {
+            segments: self.segments.clone(),
+            current: self.current,
+            context: self.context.clone(),
+            candidates,
+            corrected,
+        });
+        Ok(())
+    }
+
+    /// `prepare_candidates`で求めるものがあるか。
+    pub fn can_prepare_candidates(&self) -> bool {
+        self.state == State::Converting && self.candidates.is_empty() && !self.is_ahead()
+    }
+
+    /// 前もって求めた候補を捨てる。学習や設定が変わったときに呼ぶ。
+    pub fn drop_candidates_ahead(&mut self) {
+        self.ahead = None;
+    }
+
+    fn is_ahead(&self) -> bool {
+        self.ahead.as_ref().is_some_and(|ahead| {
+            ahead.current == self.current
+                && ahead.segments == self.segments
+                && ahead.context == self.context
+        })
     }
 
     /// 変換キーを押したときの最初の変換を、予測の先頭に加える。`prepare_suggestion`が済んでいなければ何もしない。
@@ -795,7 +840,11 @@ impl Input {
     }
 
     /// 選んでいる文節の押し間違いを直した語を、候補の最初のページに加える。
-    fn correct_candidates(&mut self, engine: &Engine) -> Result<()> {
+    fn correct_candidates(
+        &self,
+        engine: &Engine,
+        candidates: &mut Vec<Candidate>,
+    ) -> Result<Range<usize>> {
         const AFTER: usize = 4;
         let start = length_of(&self.segments[..self.current]);
         let segment = &self.segments[self.current];
@@ -804,7 +853,7 @@ impl Input {
             .word()
             .map_or(segment.reading.as_str(), |w| w.reading.as_str());
         let Some(tail) = segment.reading.strip_prefix(word) else {
-            return Ok(());
+            return Ok(0..0);
         };
         let keys = Self::keys(&self.letters[start..start + word.chars().count()]);
         let found = engine.corrections(&self.romaji, &keys, false)?;
@@ -815,11 +864,18 @@ impl Input {
                 source: word.source,
             })
             .collect();
-        found.retain(|word| self.candidates.iter().all(|c| c.surface != word.surface));
-        let at = AFTER.min(self.candidates.len());
-        self.corrected = at..at + found.len();
-        self.candidates.splice(at..at, found);
-        Ok(())
+        found.retain(|word| candidates.iter().all(|c| c.surface != word.surface));
+        let at = AFTER.min(candidates.len());
+        let corrected = at..at + found.len();
+        candidates.splice(at..at, found);
+        Ok(corrected)
+    }
+
+    /// 選んでいる文節の候補と、そのうち押し間違いを直したものの範囲。
+    fn find_candidates(&self, engine: &Engine) -> Result<(Vec<Candidate>, Range<usize>)> {
+        let mut found = engine.candidates(&self.segments, self.current, &self.context)?;
+        let corrected = self.correct_candidates(engine, &mut found)?;
+        Ok((found, corrected))
     }
 
     /// 未確定の文字をなくす。
@@ -834,6 +890,7 @@ impl Input {
         self.segments.clear();
         self.candidates.clear();
         self.corrected = 0..0;
+        self.ahead = None;
         self.cursor = 0;
         self.current = 0;
         self.selected = 0;
@@ -1093,8 +1150,12 @@ impl Input {
         }
         let is_first = self.candidates.is_empty();
         if is_first {
-            self.candidates = engine.candidates(&self.segments, self.current, &self.context)?;
-            self.correct_candidates(engine)?;
+            let is_ahead = self.is_ahead();
+            let ahead = self.ahead.take().filter(|_| is_ahead);
+            (self.candidates, self.corrected) = match ahead {
+                Some(ahead) => (ahead.candidates, ahead.corrected),
+                None => self.find_candidates(engine)?,
+            };
         }
         let count = self.candidates.len();
         if count == 0 {
@@ -1173,6 +1234,7 @@ impl Input {
         let segment = &self.segments[self.current];
         // LLMも同じ語を選ぶと出どころはLLMになるので、出どころではなく記録の有無で決める
         if engine.disable(segment, &segment.surface)? {
+            self.ahead = None;
             // 無効にした語を除いて選び直す
             let before: String = self.segments[..self.current]
                 .iter()

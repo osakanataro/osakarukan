@@ -17,6 +17,8 @@ use crate::watch::{Hint, Touched, Watchers, start_keyboard};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
 const SAVE_AFTER: Duration = Duration::from_secs(1);
+/// 変換してから、候補を前もって求めるまでの時間。すぐに確定するときは求めない。
+const AHEAD_AFTER: Duration = Duration::from_millis(100);
 
 struct Options {
     model: PathBuf,
@@ -171,12 +173,19 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
     let mut inputs: HashMap<u64, Input> = HashMap::new();
     let mut watchers = Watchers::new(store.keyboard());
     let mut hint: Option<Hint> = None;
+    // 手が空いたら、候補を前もって求める入力先
+    let mut ahead: Option<u64> = None;
     limit_following(engine, store);
     if store.keyboard() {
         start_keyboard();
     }
     loop {
-        match events.recv_timeout(SAVE_AFTER) {
+        let wait = if ahead.is_some() {
+            AHEAD_AFTER
+        } else {
+            SAVE_AFTER
+        };
+        match events.recv_timeout(wait) {
             Ok(Event::Request(id, request, reply)) => {
                 let input = match inputs.entry(id) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -201,6 +210,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 if is_press {
                     // 次のキーが来るまでの間に、変換を進めておく
                     let _ = input.prepare(engine);
+                    ahead = input.can_prepare_candidates().then_some(id);
                 }
             }
             Ok(Event::Manage(request, answer)) => {
@@ -225,6 +235,12 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
             Ok(Event::Closed(id)) => {
                 watchers.focus(id, false, Default::default());
                 inputs.remove(&id);
+            }
+            Err(RecvTimeoutError::Timeout) if ahead.is_some() => {
+                if let Some(input) = ahead.take().and_then(|id| inputs.get_mut(&id)) {
+                    // 求められなくても、一覧を開いたときに求める
+                    let _ = input.prepare_candidates(engine);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {
                 // 保存できなくても入力は続けられる。次の機会にもう一度試す
