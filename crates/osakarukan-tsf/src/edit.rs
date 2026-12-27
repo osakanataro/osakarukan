@@ -48,9 +48,12 @@ fn request(
 }
 
 /// 文章を書き換える。すぐに反映できないアプリでは、できるようになったときに反映させる。
+///
+/// 途中まで書き換えてから失敗したら、同じ文字が2回入らないように、やり直さない。
 fn write(
     context: &ITfContext,
     client: u32,
+    has_changed: &Cell<bool>,
     work: impl Fn(u32) -> Result<()> + 'static,
 ) -> Result<()> {
     let work = Rc::new(work);
@@ -59,7 +62,12 @@ fn write(
         let work = Box::new(move |cookie| work(cookie));
         request(context, client, flags | TF_ES_READWRITE, work)
     };
-    run(TF_ES_SYNC).or_else(|_| run(TF_ES_ASYNCDONTCARE))
+    run(TF_ES_SYNC).or_else(|error| {
+        if has_changed.get() {
+            return Err(error);
+        }
+        run(TF_ES_ASYNCDONTCARE)
+    })
 }
 
 /// 未確定の文字の範囲。
@@ -72,7 +80,7 @@ pub struct Marks {
     pub focused: u32,
 }
 
-/// 変換プロセスの返事をアプリの文章に反映する。
+/// 変換プロセスの返事をアプリの文章に反映する。途中まで反映して失敗したら`false`。
 pub fn update(
     context: &ITfContext,
     client: u32,
@@ -80,15 +88,21 @@ pub fn update(
     sink: &ITfCompositionSink,
     marks: Marks,
     reply: &Rc<Reply>,
-) -> Result<()> {
+) -> Result<bool> {
+    let has_changed = Rc::new(Cell::new(false));
     let editor = Editor {
         context: context.clone(),
         composition: composition.clone(),
         sink: sink.clone(),
         marks,
+        has_changed: has_changed.clone(),
     };
     let shown = reply.clone();
-    write(context, client, move |cookie| editor.apply(cookie, &shown))
+    let work = move |cookie| editor.apply(cookie, &shown);
+    match write(context, client, &has_changed, work) {
+        Err(_) if has_changed.get() => Ok(false),
+        result => result.map(|()| true),
+    }
 }
 
 /// 候補を出す位置を調べて`show`に伝える。
@@ -123,7 +137,7 @@ pub fn finish(client: u32, composition: ITfComposition) -> Result<()> {
         let _ = marks.Clear(cookie, &composition.GetRange()?);
         composition.EndComposition(cookie)
     };
-    write(&context, client, work)
+    write(&context, client, &Cell::new(false), work)
 }
 
 /// 選んでいる文節の始まり（UTF-16での位置）。
@@ -185,6 +199,8 @@ struct Editor {
     composition: Composition,
     sink: ITfCompositionSink,
     marks: Marks,
+    /// アプリの文字を書き換えたか。
+    has_changed: Rc<Cell<bool>>,
 }
 
 impl Editor {
@@ -249,6 +265,7 @@ impl Editor {
         unsafe {
             let range = composition.GetRange()?;
             range.SetText(cookie, 0, &text)?;
+            self.has_changed.set(true);
             Ok(range)
         }
     }

@@ -27,6 +27,12 @@ use crate::local::Local;
 use crate::window::Window;
 use crate::{Alive, attribute, guard, keys};
 
+/// 後で届く候補を確かめる間隔（ミリ秒）。Windowsのタイマーで最も短い。
+const LOOK_EVERY: u32 = 10;
+/// 変換プロセスにつなぎ直す間隔（ミリ秒）と回数。
+const TRY_EVERY: u32 = 600;
+const TRIES: u32 = 20;
+
 /// アプリとのつながり。`Activate`から`Deactivate`まで持つ。
 #[derive(Clone)]
 struct Active {
@@ -72,6 +78,8 @@ pub struct State {
     composition: Composition,
     window: Rc<Window>,
     late: Late,
+    /// 変換プロセスにつながらないときの、つなぎ直し。
+    again: Late,
     /// 日本語入力がオンか。変換プロセスの状態の写し。
     on: Cell<bool>,
     /// 最後に確定した文字。カーソルがその直後を離れたら空にする。
@@ -88,6 +96,7 @@ impl TextService {
             composition: Composition::default(),
             window: Rc::new(Window::new()),
             late: Late::default(),
+            again: Late::default(),
             on: Cell::new(false),
             last: RefCell::default(),
             watched: RefCell::default(),
@@ -137,6 +146,10 @@ impl State {
             self.lost();
             return Ok(false.into());
         };
+        if self.connection.borrow_mut().take_renewed() {
+            // 未確定の文字を知らない相手に続きを頼むと、見えている文字が消えるので、残して終える
+            self.end_composition();
+        }
         // 変換プロセスが始め直されていれば、状態がずれている
         let _ = self.show_state(&self.active()?, reply.screen.on);
         if !reply.consumed {
@@ -226,7 +239,16 @@ impl TextService_Impl {
     fn tell_focus(&self, document: Option<&ITfDocumentMgr>) {
         let context = document.and_then(|document| unsafe { document.GetTop() }.ok());
         let field = context.filter(|context| !is_old(context) && !is_disabled(context));
-        self.connection.borrow_mut().tell_focus(field.is_some());
+        self.again.stop();
+        let is_told = self.connection.borrow_mut().tell_focus(field.is_some());
+        if !is_told {
+            // 変換プロセスが始まるのを待つ。打鍵を待つと、画面キーボードが出ない
+            let (service, left) = (self.to_object(), Cell::new(TRIES));
+            self.again.start(TRY_EVERY, move || {
+                left.set(left.get() - 1);
+                !service.connection.borrow_mut().connect() && left.get() > 0
+            });
+        }
         if let (Some(context), Ok(active)) = (field, self.active()) {
             let service = self.to_object();
             edit::describe(&context, active.client, move |field| {
@@ -271,11 +293,11 @@ impl TextService_Impl {
             active.marks,
             &reply,
         );
-        if shown.is_err() && self.composition.borrow().is_none() {
+        if !matches!(shown, Ok(true)) && self.composition.borrow().is_none() {
             // アプリに出せなかった文字を、変換プロセスだけが持ち続けないようにする
             self.window.hide();
             self.ask(&Request::Discard);
-            return shown;
+            return shown.map(drop);
         }
         if !reply.commit.is_empty() {
             self.watch(context, &reply.commit);
@@ -285,11 +307,12 @@ impl TextService_Impl {
             let service = self.to_object();
             let (context, active) = (context.clone(), active.clone());
             self.late
-                .start(move || service.show_later(&context, &active));
+                .start(LOOK_EVERY, move || service.show_later(&context, &active));
         } else {
-            self.show_candidates(context, active, &reply)?;
+            // 候補を出せなくても、キーは処理したので、アプリには渡さない
+            let _ = self.show_candidates(context, active, &reply);
         }
-        shown
+        shown.map(drop)
     }
 
     /// 確定した文字の直後からカーソルが離れたら、前後の語をつなげないように、知らせを受ける。
@@ -386,6 +409,7 @@ impl TextService_Impl {
 
     fn deactivate(&self) {
         self.end_composition();
+        self.again.stop();
         self.unwatch();
         self.window.close();
         self.on.set(false);

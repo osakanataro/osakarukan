@@ -2,7 +2,7 @@
 //!
 //! TSFが用意する入力欄は種類を知らせないので、その問い合わせだけに答え、ほかは本物に渡す。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
@@ -16,6 +16,15 @@ use windows::core::{
 
 /// 名乗る種類。空なら知らせない。
 pub type Scopes = Rc<RefCell<Vec<InputScope>>>;
+
+thread_local! {
+    static FAIL: Cell<u32> = const { Cell::new(0) };
+}
+
+/// これから`count`回目にカーソルを動かすとき、1回だけ断る。
+pub fn fail_at(count: u32) {
+    FAIL.set(count);
+}
 
 pub struct Inner {
     real: ITfContext,
@@ -75,6 +84,11 @@ impl ITfContext_Impl for Field_Impl {
         }
     }
     fn SetSelection(&self, cookie: u32, count: u32, selection: *const TF_SELECTION) -> Result<()> {
+        let left = FAIL.get();
+        FAIL.set(left.saturating_sub(1));
+        if left == 1 {
+            return Err(E_FAIL.into());
+        }
         unsafe {
             let selection = std::slice::from_raw_parts(selection, count as usize);
             self.0.real.SetSelection(cookie, selection)

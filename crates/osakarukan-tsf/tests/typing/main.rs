@@ -4,6 +4,7 @@
 //! - `OSAKARUKAN_BUILD`：DLLと変換プロセスがあるフォルダー
 //! - `OSAKARUKAN_MODEL`：モデル（`tokenizer.json`と同じフォルダーにあるもの）
 //! - `OSAKARUKAN_DICT`：辞書
+//! - `OSAKARUKAN_SHOTS`：画面の画像（BMP）を置くフォルダー。なくてもよい
 //! - `OSAKARUKAN_SHOT`：候補ウィンドウの画像（BMP）の保存先。なくてもよい
 
 #![cfg(windows)]
@@ -501,7 +502,22 @@ fn types_into_an_application_without_registration() {
     assert_eq!(app.text(), format!("{before}今日はいい天気"));
     while app.key(ESCAPE) {}
 
-    // 候補から選ぶと学習し、次は先頭に印付きで出る
+    // 確定した後の表示をアプリが断っても、確定した文字は1回だけ入る
+    app.type_keys("ai");
+    assert!(app.key(SPACE));
+    let converted = app.text();
+    field::fail_at(2);
+    assert!(app.key(b'U'.into()));
+    assert_eq!(app.text(), format!("{converted}う"));
+    assert!(app.key(ESCAPE));
+    assert_eq!(app.text(), converted);
+    app.choose(
+        before.encode_utf16().count() as i32,
+        converted.encode_utf16().count() as i32,
+    );
+    clear(&app);
+    assert_eq!(app.text(), before);
+
     // 候補から選ぶと学習し、次は先頭に印付きで出る
     app.type_keys("kanji");
     assert!(app.key(SPACE));
@@ -619,6 +635,8 @@ fn types_into_an_application_without_registration() {
     assert_eq!(app.text(), format!("{chosen}あいうえ"));
     assert!(!app.is_open());
 
+    continues_after_a_restart(&app, &folder);
+
     unsafe { app.service.Deactivate().unwrap() };
     unsafe { app.manager.Deactivate().unwrap() };
     let _ = std::fs::remove_dir_all(&folder);
@@ -713,6 +731,76 @@ fn inside_a_sandbox() {
 }
 
 /// 続けて確定した語の組を覚え、画面キーボードで次の語を選べる。カーソルを動かしたら、つなげない。
+/// 選んでいる文字を消す。
+fn clear(app: &App) {
+    let context = app.context.clone();
+    let work = move |cookie| unsafe {
+        let mut selection = [TF_SELECTION::default()];
+        let mut count = 0;
+        context
+            .GetSelection(cookie, u32::MAX, &mut selection, &mut count)
+            .unwrap();
+        let [selection] = selection;
+        let range = std::mem::ManuallyDrop::into_inner(selection.range).unwrap();
+        range.SetText(cookie, 0, &[]).unwrap();
+    };
+    let session: ITfEditSession = Read(Probe(Box::new(work))).into();
+    unsafe {
+        app.context
+            .RequestEditSession(app.client, &session, TF_ES_SYNC | TF_ES_READWRITE)
+            .unwrap()
+            .unwrap();
+    }
+}
+
+/// 変換プロセスが始め直されても、見えている文字は消えず、打たなくても欄にいることが伝わる。
+fn continues_after_a_restart(app: &App, folder: &Path) {
+    let start = || {
+        // `Server`が止める
+        #[expect(clippy::zombie_processes)]
+        std::process::Command::new(folder.join("osakarukan-server.exe"))
+            .spawn()
+            .unwrap();
+        let server = Server::wait();
+        assert!(server.is_from(folder));
+        server
+    };
+    let server = start();
+    std::thread::sleep(Duration::from_secs(3));
+    let before = app.text();
+    assert!(app.key(ZENKAKU));
+    app.type_keys("ai");
+    drop(server);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // 欄に触れただけで、キーは打たない
+    let keys: ITfKeyEventSink = app.service.cast().unwrap();
+    unsafe { keys.OnSetFocus(true).unwrap() };
+    let _server = start();
+    let glances = watch();
+    let started = Instant::now();
+    while !glances.try_iter().any(|glance| glance.focused) {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "つなぎ直さない"
+        );
+        pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(app.text(), format!("{before}あい"));
+    assert!(!app.key(b'U'.into()));
+    let (text, marks) = app.read();
+    assert_eq!(text, format!("{before}あい"));
+    assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
+    assert!(!app.is_open());
+    // 続けて使える
+    assert!(app.key(ZENKAKU));
+    app.type_keys("u");
+    assert_eq!(app.text(), format!("{before}あいう"));
+    assert!(app.key(ENTER));
+}
+
 fn offers_the_next_word(app: &App, before: &str) -> String {
     let set = |keyboard| {
         let preferences = Preferences {

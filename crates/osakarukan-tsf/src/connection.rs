@@ -31,6 +31,10 @@ pub struct Connection {
     told: bool,
     /// 文字を入れる欄にいるか。
     focused: bool,
+    /// 今の欄の種類。分からなければ`None`。
+    field: Option<Field>,
+    /// つなぎ直したので、変換プロセスは前の入力を知らない。
+    renewed: bool,
     /// 後で受け取る返事。
     later: Later,
 }
@@ -61,23 +65,42 @@ impl Connection {
         self.private = private;
     }
 
-    /// 文字を入れる欄にいるかを知らせる。返事は待たない。つながっていなければ、つながったときに知らせる。
-    pub fn tell_focus(&mut self, focused: bool) {
-        const SHORT: Duration = Duration::from_millis(50);
+    /// 文字を入れる欄にいるかを知らせる。返事は待たない。
+    ///
+    /// キーを打たなくても画面キーボードが出るように、欄に移ったときは、切れていればつなぎ直す。
+    /// すぐにつながらなければ`false`。後でつながったときに知らせる。
+    pub fn tell_focus(&mut self, focused: bool) -> bool {
         self.focused = focused;
-        let told = |client: &mut Client| client.tell(&Request::Focus(focused), SHORT).is_ok();
-        if self.client.as_mut().is_some_and(|client| !told(client)) {
-            self.drop_client();
+        self.field = None;
+        if self.tell(&Request::Focus(focused)) || !focused {
+            return true;
         }
+        self.failed = None;
+        self.connect()
     }
 
-    /// 移った欄の種類を知らせる。返事は待たない。
+    /// 移った欄の種類を知らせる。返事は待たない。つながっていなければ、つながったときに知らせる。
     pub fn tell_field(&mut self, field: Field) {
+        self.field = Some(field);
+        self.tell(&Request::Field(field));
+    }
+
+    /// 返事のない知らせを送る。
+    fn tell(&mut self, request: &Request) -> bool {
         const SHORT: Duration = Duration::from_millis(50);
-        let told = |client: &mut Client| client.tell(&Request::Field(field), SHORT).is_ok();
-        if self.client.as_mut().is_some_and(|client| !told(client)) {
+        let Some(client) = self.client.as_mut() else {
+            return false;
+        };
+        let is_told = client.tell(request, SHORT).is_ok();
+        if !is_told {
             self.drop_client();
         }
+        is_told
+    }
+
+    /// 前に確かめてから、つなぎ直したか。
+    pub fn take_renewed(&mut self) -> bool {
+        std::mem::take(&mut self.renewed)
     }
 
     /// 依頼を送り、返事は`take_later`で受け取る。送れなければ`false`。
@@ -136,25 +159,30 @@ impl Connection {
         reply
     }
 
-    /// つながっていなければつなぐ。変換プロセスが動いていなければ始める。
-    pub fn connect(&mut self) {
+    /// つながっていなければつなぐ。変換プロセスが動いていなければ始める。つながっていれば`true`。
+    pub fn connect(&mut self) -> bool {
         let is_recent = |time: Option<Instant>, limit| time.is_some_and(|t| t.elapsed() < limit);
         if self.client.is_some() || is_recent(self.failed, RETRY) {
-            return;
+            return self.client.is_some();
         }
         self.client = Client::connect().ok();
         self.told = false;
         if self.client.is_some() {
+            self.renewed = true;
             if self.focused {
-                self.tell_focus(true);
+                self.tell(&Request::Focus(true));
+                if let Some(field) = self.field {
+                    self.tell(&Request::Field(field));
+                }
             }
-            return;
+            return self.client.is_some();
         }
         self.failed = Some(Instant::now());
         if !is_recent(self.started, RESTART) && may_start_server() {
             self.started = Some(Instant::now());
             start_server();
         }
+        false
     }
 }
 
