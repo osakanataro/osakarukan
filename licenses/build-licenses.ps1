@@ -59,6 +59,14 @@ Add-Part 'llama.cpp、ggml　https://github.com/ggml-org/llama.cpp' (Read-Text "
 Get-ChildItem "$llama\vendor\hash" -Recurse -File -Filter 'LICENSE*' | Sort-Object FullName | ForEach-Object {
     Add-Part "$($_.Directory.Name)（llama.cppに含まれる）" (Read-Text $_.FullName)
 }
+# ソースの中だけに、作者の表示があるもの
+$cpu = "$llama\ggml\src\ggml-cpu"
+$notice = [regex]::Match((Read-Text "$cpu\llamafile\sgemm.cpp"), '\A(//[^\n]*\n)+').Value -replace '(?m)^// ?', ''
+if ($notice -notmatch 'Mozilla Foundation[\s\S]*THE SOFTWARE IS PROVIDED') { throw 'llamafileの表示が見つかりません' }
+Add-Part 'llamafile（ggmlに含まれる、Windows版だけ）　https://github.com/Mozilla-Ocho/llamafile' $notice.Trim()
+$yarn = [regex]::Match((Read-Text "$cpu\ops.cpp"), 'Copyright \(c\) \d+ Jeffrey Quesnelle and Bowen Peng').Value
+if (!$yarn) { throw 'YaRNの表示が見つかりません' }
+Add-Part 'YaRN（ggmlに含まれる）　https://github.com/jquesnelle/yarn' "$yarn`nMIT License（条件文は、上のllama.cppと同じ）"
 Add-Part 'nlohmann/json（llama.cppに含まれる）　https://github.com/nlohmann/json' "Copyright (c) 2013-2026 Niels Lohmann`nMIT License（条件文は、上のllama.cppと同じ）"
 Add-Part 'Oniguruma　https://github.com/kkos/oniguruma' (Read-Text "$(Find-Crate 'onig_sys')\oniguruma\COPYING")
 Add-Part 'SQLite　https://www.sqlite.org/' 'パブリックドメイン'
@@ -66,6 +74,7 @@ Add-Part 'SQLite　https://www.sqlite.org/' 'パブリックドメイン'
 $texts = "$(rustc --print sysroot)\share\doc\rust\licenses"
 $apache = @('Rustの標準ライブラリ　https://www.rust-lang.org/（MIT OR Apache-2.0）'
     'Kotlinの標準ライブラリ　https://kotlinlang.org/（Apache-2.0、Android版だけ）'
+    'JetBrains annotations　https://github.com/JetBrains/java-annotations（Apache-2.0、Android版だけ）'
     'LLVM libc++　https://libcxx.llvm.org/（Apache-2.0 WITH LLVM-exception、Android版だけ）') + $missing
 Add-Part ("次の部品は、Apache License 2.0の条件で使っています`n`n" + ($apache -join "`n")) (Read-Text "$texts\Apache-2.0.txt")
 Add-Part 'LLVM Exceptions to the Apache 2.0 License' (Read-Text "$texts\LLVM-exception.txt")

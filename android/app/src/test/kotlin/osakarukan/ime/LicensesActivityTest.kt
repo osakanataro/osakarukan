@@ -19,7 +19,7 @@ class LicensesActivityTest {
         val text = List(rows.count) { rows.getItem(it).toString() }.joinToString("\n\n")
         val required = listOf(
             "Hitoshi Togasaki", "CC BY-SA 4.0", "国立国会図書館", "Nara Institute of Science and Technology",
-            "karukan-engine", "llama.cpp", "Oniguruma", "SQLite", "libc++", "Kotlin", "tokenizers", "Apache License",
+            "karukan-engine", "llama.cpp", "Oniguruma", "SQLite", "libc++", "Kotlin", "JetBrains annotations", "Mozilla Foundation", "Jeffrey Quesnelle", "tokenizers", "Apache License",
         )
         assertEquals(emptyList<String>(), required.filterNot(text::contains))
         assertTrue("文字化け", '\uFFFD' !in text)

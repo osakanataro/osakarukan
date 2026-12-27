@@ -145,8 +145,6 @@ APKは`android\app\build\outputs\apk\debug\app-debug.apk`にできる。開発�
 & "$env:ANDROID_HOME\platform-tools\adb.exe" install -r android\app\build\outputs\apk\debug\app-debug.apk
 ```
 
-配布用の版が入っている端末には、署名が違うので入れられない。先に配布用の版を削除すると、学習した語、ユーザー辞書、設定も消える。
-
 入れた後、osakarukanを開き、画面の案内に沿って有効にする。arm64の端末では、内積命令（dotprod）に対応したCPUが要る。
 
 配布用のAPKの作り方と、署名鍵の作成、控え、復元の手順は、[SIGNING.md](android/SIGNING.md)にある。
