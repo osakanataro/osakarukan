@@ -86,8 +86,15 @@ impl UserDictionary {
         Ok(dictionary)
     }
 
+    /// ファイルを読み直す。動いている間に利用者が直した内容を、古い内容で上書きしない。
+    fn reload(&mut self) -> Result<()> {
+        *self = Self::open(&self.path)?;
+        Ok(())
+    }
+
     /// 登録して保存する。同じ読みと表記があれば何もせず`false`。
     pub fn add(&mut self, word: Word) -> Result<bool> {
+        self.reload()?;
         if !self.insert(word) {
             return Ok(false);
         }
@@ -100,6 +107,7 @@ impl UserDictionary {
 
     /// 削除して保存する。なければ`false`。
     pub fn remove(&mut self, reading: &str, surface: &str) -> Result<bool> {
+        self.reload()?;
         let found = self
             .words
             .iter()
@@ -251,6 +259,23 @@ mod tests {
         words.add(word("あ", "亜")).unwrap();
         let text = fs::read_to_string(path(&dir)).unwrap();
         assert_eq!(text, "# 自分用\nかんじ\t漢字\t\nあ\t亜\t\n");
+    }
+
+    #[test]
+    fn edits_made_while_running_are_kept() {
+        let dir = TempDir::new().unwrap();
+        let mut words = UserDictionary::open(&path(&dir)).unwrap();
+        words.add(word("あ", "亜")).unwrap();
+        fs::write(path(&dir), "# 自分用\nあ\t亜\t\nかんじ\t漢字\n").unwrap();
+        words.add(word("い", "井")).unwrap();
+        assert!(words.remove("あ", "亜").unwrap());
+        let text = fs::read_to_string(path(&dir)).unwrap();
+        assert_eq!(text, "# 自分用\nかんじ\t漢字\t\nい\t井\t\n");
+        // 直している途中で読めない行があれば、変えずに知らせる
+        fs::write(path(&dir), "表記がない行\n").unwrap();
+        assert!(words.add(word("う", "鵜")).is_err());
+        assert_eq!(fs::read_to_string(path(&dir)).unwrap(), "表記がない行\n");
+        assert_eq!(words.lookup("かんじ"), ["漢字"]);
     }
 
     #[test]

@@ -24,13 +24,22 @@ New-Item -ItemType Directory -Force $models, $source | Out-Null
 Get-Checked "$model/jinen-v2-xsmall-Q5_K_M.gguf" "$models\model.gguf" '24ff3af5db712fbbb4aa9254ee28ec4d731207134471ab68b06c1828726284c2'
 Get-Checked "$model/tokenizer.json" "$models\tokenizer.json" '477c91a788bf97e7ed993a4441cfb2c4d60033e505ade17d6c367bc09ed6e6ba'
 
-$dictionary = '145912b2cfd667b6f9002271d40094730820fcf9d5fdb8d0d32f73310c7b8817'
+$dictionary = '4865bccae411eb9a37b9697376e78d8e22de6e0b1add7608c7ae29c5299eae1a'
 if (Test-Hash "$models\mozc.dict" $dictionary) { "そのまま使う：$models\mozc.dict"; return }
+$hashes = @(
+    '5b81c3daccdb4cd61606d61f136ed1f553df64ffde3f3ebcb586e389fb298f83'
+    '1cc98c17fb138adacfa380074519923b3509fa6b153eb2bb71ca0889e090c80a'
+    '5541d559213a80dfd63c81b1e6976f20d5321342103cdb1e3b8aeb727fb4f99f'
+    '2f40116c3fc09edea0989f2856f556a34d25f1cc239b56e7243e175c30290a8f'
+    '1b08889c527afc3dad403f89452d1fc60187fed8131eb1101ffadb0ecb82bc9a'
+    '614b4b8246173e68d80bfaae897dfb4990eac3ee9c8bb2eedc3c1f2a3d681d00'
+    'f22dd6184e46e49ec302b42746626af3d4e0ecd269b3b96316e57343af777c34'
+    'd05ecfb3d4e4ae721637dba56ff63057255ebb8e350b0e2996796df9323a5755'
+    'b5446c22b68efed2f8b070abd8b127d352a74c21398e59ab40dbf5b4f8ae8906'
+    '1258bf824c44186917a6501884f336b7c04aad1983e7d7e60573800ef39aa886'
+)
 $files = 0..9 | ForEach-Object { "$source\dictionary0$_.txt" }
-foreach ($file in $files) {
-    "取得する：$(Split-Path $file -Leaf)"
-    Invoke-WebRequest "$mozc/$(Split-Path $file -Leaf)" -OutFile $file -UseBasicParsing
-}
+0..9 | ForEach-Object { Get-Checked "$mozc/dictionary0$_.txt" $files[$_] $hashes[$_] }
 cargo run --release --manifest-path "$root\Cargo.toml" -p osakarukan-dict -- mozc "$models\mozc.dict" @files
 if ($LASTEXITCODE) { throw "osakarukan-dict : $LASTEXITCODE" }
 if (-not (Test-Hash "$models\mozc.dict" $dictionary)) { Write-Warning '辞書が、確認した版と違う。変換の処理を変えたのなら問題ない' }

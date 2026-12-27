@@ -206,13 +206,14 @@ pub(crate) fn corrections(
         let starting = |v: &Variant| {
             let entries = complete.then(|| dictionary.starting(&v.text, MAX_RANGE));
             let entries = entries.flatten().unwrap_or_default();
-            let (length, bytes) = (v.text.chars().count(), v.text.len());
+            let text = v.text.clone();
             let expansions = v.expansions.clone();
             entries.into_iter().filter_map(move |entry| {
-                let rest = &entry.reading[bytes..];
+                // 壊れた辞書では、読みの順が崩れていて、違う読みが混ざる
+                let rest = entry.reading.strip_prefix(&text)?;
                 let is_wanted =
                     expansions.is_empty() || expansions.iter().any(|e| rest.starts_with(e));
-                let rest = entry.reading.chars().count() - length;
+                let rest = rest.chars().count();
                 (rest > 0 && is_wanted).then_some((entry, completion(rest)))
             })
         };
@@ -318,6 +319,35 @@ mod tests {
         assert_eq!(keys('a'), "qsz");
         assert_eq!(keys('o'), "ilp");
         assert_eq!(keys('1'), "");
+    }
+
+    #[test]
+    fn a_damaged_dictionary_does_not_stop_the_input() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("d");
+        let words = [
+            ("りょうかい", "了解", 90),
+            ("りょうかいど", "了解度", 200),
+            ("ろうか", "廊下", 90),
+        ];
+        Dictionary::build(words).unwrap().save(&path).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        let romaji = RomajiConverter::new();
+        let keys: Vec<_> = "tyouka".chars().map(|c| (c, near(c))).collect();
+        for index in 0..good.len() {
+            let mut bad = good.clone();
+            bad[index] ^= 0x01;
+            std::fs::write(&path, bad).unwrap();
+            let Ok(dictionary) = Dictionary::open(&path) else {
+                continue;
+            };
+            let words = Words {
+                learning: None,
+                user: None,
+                dictionary: Some(&dictionary),
+            };
+            corrections(&romaji, &keys, &words, true).unwrap();
+        }
     }
 
     /// 実際の辞書での結果と速さ。環境変数`OSAKARUKAN_DICT`が必要。

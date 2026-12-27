@@ -14,7 +14,7 @@ pub(crate) fn temporary_path(path: &Path) -> PathBuf {
 }
 
 /// 途中で止まっても元のファイルが壊れないように、別名で書いてから置き換える。
-pub(crate) fn replace(path: &Path, parts: &[&[u8]]) -> Result<()> {
+pub fn replace(path: &Path, parts: &[&[u8]]) -> Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }

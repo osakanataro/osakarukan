@@ -248,6 +248,17 @@ fn function_keys_change_the_form() {
 }
 
 #[test]
+fn half_of_a_syllable_does_not_vanish_as_letters() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kyo Space Shift+Left");
+    assert_eq!(k.shown(), "[き]|ょ");
+    k.press("Right F10");
+    assert_eq!(k.shown(), "き|[ょ]");
+    k.press("F9");
+    assert_eq!(k.press("Enter"), "きょ");
+}
+
+#[test]
 fn muhenkan_cycles_kana_forms_in_ms_ime() {
     let mut k = Keyboard::new(Style::MsIme);
     k.press("'aga Muhenkan");

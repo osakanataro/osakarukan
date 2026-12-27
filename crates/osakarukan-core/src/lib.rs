@@ -16,7 +16,7 @@ pub use karukan_engine::RomajiConverter;
 mod align;
 pub mod dictionary;
 pub mod engine;
-mod file;
+pub mod file;
 pub mod input;
 pub mod keymap;
 pub mod learning;

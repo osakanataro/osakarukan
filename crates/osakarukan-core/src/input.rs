@@ -1203,6 +1203,14 @@ impl Input {
         let katakana = Mode::Katakana.show(&hiragana);
         let half = Mode::HalfKatakana.show(&hiragana);
         let now = &segment.surface;
+        let is_letters = matches!(
+            command,
+            Command::ToFullAlphanumeric | Command::ToHalfAlphanumeric
+        );
+        if is_letters && typed.is_empty() {
+            // 「きょ」の途中で区切った後ろ側。打ったキーは前の文節にあるので、文字を消さずに残す
+            return;
+        }
         let (surface, is_kana) = match command {
             Command::ToFullAlphanumeric => {
                 let forms = letter_cases(&typed).map(|text| to_full_width(&text));

@@ -3,14 +3,13 @@
 //! 案は、確かめて直してから使う。取り入れない行も、`#`を付けて理由と一緒に残す。
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use osakarukan_core::engine::Engine;
 use osakarukan_core::records::{MergedSlip, MergedWord, Records};
 use osakarukan_core::revision::Kind;
-use osakarukan_core::tuning::{HEADER, Tuning};
+use osakarukan_core::tuning::{HEADER, MAX_BYTES, Tuning};
 
 /// 1台だけの語は、この回数に達したら取り入れる。
 const MIN_COUNT: u32 = 3;
@@ -27,12 +26,11 @@ pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
             .add(&text)
             .with_context(|| file.display().to_string())?;
     }
-    let (mut text, mut used) = (format!("{HEADER}\n"), [0, 0]);
-    writeln!(
-        text,
-        "# {}個のファイルから作った案。行の初めに「# 」を付けると使わず、外すと使う\n",
+    let title = format!(
+        "{HEADER}\n# {}個のファイルから作った案。行の初めに「# 」を付けると使わず、外すと使う\n\n",
         files.len()
-    )?;
+    );
+    let (mut lines, mut used) = (Vec::new(), [0, 0]);
     let words = records.words();
     for word in &words {
         let rank = rank(engine, word)?;
@@ -43,7 +41,7 @@ pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
         });
         let note = format!("{}台、{}回、{now}", word.devices, word.count);
         let line = format!("word\t{}\t{}", word.reading, word.surface);
-        write_line(&mut text, &line, &note, refused)?;
+        lines.push(describe(&line, &note, refused));
     }
     let slips = records.slips();
     let mut pairs: HashMap<(&str, &str), u32> = HashMap::new();
@@ -60,8 +58,9 @@ pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
         );
         let keys = &slip.slip;
         let line = format!("slip\t{}\t{}\t{}", keys.previous, keys.typed, keys.meant);
-        write_line(&mut text, &line, &note, refused)?;
+        lines.push(describe(&line, &note, refused));
     }
+    let (text, left) = fit(title, &lines, MAX_BYTES);
     Tuning::parse(&text).context("作った案を読めません")?;
     std::fs::write(out, text).with_context(|| format!("{}に書けません", out.display()))?;
     println!("語：{}件のうち{}件を取り入れる案", words.len(), used[0]);
@@ -70,16 +69,47 @@ pub fn run(engine: &Engine, files: &[PathBuf], out: &PathBuf) -> Result<()> {
         slips.len(),
         used[1]
     );
+    if left > 0 {
+        println!(
+            "大きくなりすぎるので、{left}件は書いていません。先に、取り入れない行を省きました"
+        );
+    }
     println!("{}を確かめて、直してから使ってください", out.display());
     Ok(())
 }
 
-fn write_line(text: &mut String, line: &str, note: &str, refused: Option<&str>) -> Result<()> {
-    match refused {
-        None => writeln!(text, "# {note}\n{line}")?,
-        Some(reason) => writeln!(text, "# {note}。{reason}\n# {line}")?,
+/// 案の1件。
+struct Item {
+    text: String,
+    is_used: bool,
+}
+
+fn describe(line: &str, note: &str, refused: Option<&str>) -> Item {
+    let text = match refused {
+        None => format!("# {note}\n{line}\n"),
+        Some(reason) => format!("# {note}。{reason}\n# {line}\n"),
+    };
+    Item {
+        text,
+        is_used: refused.is_none(),
     }
-    Ok(())
+}
+
+/// `limit`バイトに収まるように並べる。取り入れる行を優先する。書かなかった件数も返す。
+fn fit(title: String, items: &[Item], limit: usize) -> (String, usize) {
+    let mut room = limit.saturating_sub(title.len());
+    let mut fits = vec![false; items.len()];
+    for is_used in [true, false] {
+        for (item, fits) in items.iter().zip(&mut fits) {
+            if item.is_used == is_used && item.text.len() <= room {
+                room -= item.text.len();
+                *fits = true;
+            }
+        }
+    }
+    let written = items.iter().zip(&fits).filter(|(_, fits)| **fits);
+    let text = written.fold(title, |text, (item, _)| text + &item.text);
+    (text, fits.iter().filter(|fits| !**fits).count())
 }
 
 /// 学習なしで変換したときの、候補の中の順番。
@@ -120,5 +150,30 @@ fn refuse_slip(slip: &MergedSlip, pair: u32) -> Option<&'static str> {
         Some("回数が少ないか、直し方が決まっていない")
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_draft_keeps_the_lines_in_use() {
+        let refused = |n: usize| describe(&format!("word\tあ{n}\t亜"), "1台", Some("回数が少ない"));
+        let used = |n: usize| describe(&format!("word\tい{n}\t井"), "2台", None);
+        let items: Vec<Item> = (0..5000)
+            .flat_map(|n| [refused(n), used(n)])
+            .take(9000)
+            .collect();
+        let title = format!("{HEADER}\n");
+        let limit = 200_000;
+        let (text, left) = fit(title.clone(), &items, limit);
+        assert!(text.len() <= limit && left > 0);
+        assert_eq!(Tuning::parse(&text).unwrap().words.len(), 4500);
+        // 収まるなら、すべてを元の順に書く
+        let (text, left) = fit(title, &items[..4], MAX_BYTES);
+        assert_eq!(left, 0);
+        assert_eq!(text.matches("word\t").count(), 4);
+        assert!(text.find("あ0") < text.find("い0") && text.find("い0") < text.find("あ1"));
     }
 }

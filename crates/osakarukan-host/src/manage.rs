@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use osakarukan_core::engine::Engine;
+use osakarukan_core::file;
 use osakarukan_core::input::Input;
 use osakarukan_core::keymap::Style;
 use osakarukan_core::learning::{self, Clause, Learning};
@@ -30,6 +31,8 @@ pub struct Store {
     folder: PathBuf,
     settings: Settings,
     tuning: Option<Tuning>,
+    /// 書き出している途中の行。何回かに分けて送る間に確定しても、ずれないように取っておく。
+    export: Vec<String>,
 }
 
 impl Store {
@@ -44,16 +47,22 @@ impl Store {
             folder,
             settings,
             tuning,
+            export: Vec::new(),
         };
-        engine.learning = Learning::open(
-            &store.learning(),
-            default_protector(),
-            learning::DEFAULT_LIMIT,
-        )
-        .ok();
-        engine.user = UserDictionary::open(&store.folder.join("user.tsv")).ok();
-        store.apply(engine);
+        store.read(engine);
         store
+    }
+
+    /// まだ読めていない学習とユーザー辞書を読む。
+    fn read(&self, engine: &mut Engine) {
+        if engine.learning.is_none() {
+            let (path, limit) = (self.learning(), learning::DEFAULT_LIMIT);
+            engine.learning = Learning::open(&path, default_protector(), limit).ok();
+        }
+        if engine.user.is_none() {
+            engine.user = UserDictionary::open(&self.folder.join("user.tsv")).ok();
+        }
+        self.apply(engine);
     }
 
     pub fn style(&self) -> Style {
@@ -98,6 +107,10 @@ impl Store {
         // 学習や設定が変わると、候補も変わる
         for input in inputs.values_mut() {
             input.drop_candidates_ahead();
+        }
+        if engine.learning.is_none() || engine.user.is_none() {
+            // 始めたときに、ほかのプログラムが使っていて読めなかっただけのことがある
+            self.read(engine);
         }
         // 画面に出すので、原因の説明は付けず、何ができなかったかだけを返す
         self.run(engine, inputs, request)
@@ -170,6 +183,7 @@ impl Store {
                 for input in inputs.values_mut() {
                     input.forget();
                 }
+                self.export.clear();
                 self.apply(engine);
                 Report::Changed(true)
             }
@@ -185,7 +199,8 @@ impl Store {
                 } else {
                     // 使えない内容なら、前の調整ファイルを残す
                     let tuning = Tuning::parse(&text)?;
-                    std::fs::write(&path, &text).context("調整ファイルを保存できません")?;
+                    file::replace(&path, &[text.as_bytes()])
+                        .context("調整ファイルを保存できません")?;
                     Some(tuning)
                 };
                 self.apply(engine);
@@ -193,11 +208,18 @@ impl Store {
             }
             Manage::Export { skip } => {
                 let learning = engine.learning.as_ref().context(NO_LEARNING)?;
-                let lines = records::export(learning)?;
-                Report::Export(Page {
-                    total: lines.len(),
-                    items: lines.into_iter().skip(skip).take(MAX_ITEMS).collect(),
-                })
+                if skip == 0 || self.export.is_empty() {
+                    self.export = records::export(learning)?;
+                }
+                let lines = self.export.iter().skip(skip).take(MAX_ITEMS);
+                let page = Page {
+                    total: self.export.len(),
+                    items: lines.cloned().collect(),
+                };
+                if skip + page.items.len() >= page.total {
+                    self.export.clear();
+                }
+                Report::Export(page)
             }
             Manage::Revisions { query } => {
                 let learning = engine.learning.as_ref().context(NO_LEARNING)?;
