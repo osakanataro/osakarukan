@@ -3,6 +3,7 @@ package osakarukan.ime
 import android.app.Application
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -78,6 +79,23 @@ class ImeServiceTest {
         service.onStartInput(field, false)
         service.onStartInputView(field, false)
         return Field(service, panel, editor)
+    }
+
+    /** 半角/全角を押し続けても、1回だけ切り替わる。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun holdingTheSwitchKeyTogglesOnce() {
+        val service = open().service
+        fun isOn() = ReflectionHelpers.getField<Boolean>(service, "isOn")
+        fun down(count: Int) = service.onKeyDown(
+            KeyEvent.KEYCODE_ZENKAKU_HANKAKU,
+            KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ZENKAKU_HANKAKU, count),
+        )
+        val before = isOn()
+        for (count in 0..3) assertTrue(down(count))
+        assertEquals(!before, isOn())
+        assertTrue(down(0))
+        assertEquals(before, isOn())
     }
 
     /** よく続けて使う語が、確定した直後に出る。触れると入り、カーソルを移すと消える。 */

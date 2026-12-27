@@ -54,6 +54,8 @@ internal class SoftKeyboard(
     var look = Look()
         set(value) {
             if (field == value) return
+            // 同じ場所が別のキーになるので、押している途中のキーは打たない
+            if (field.page != value.page) release()
             field = value
             arrange()
         }

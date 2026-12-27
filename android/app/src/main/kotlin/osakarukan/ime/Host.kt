@@ -39,17 +39,24 @@ internal object Host {
         }
     }
 
+    /** 壊れたファイルを写し直した。ほかの原因で読めないときに、何度も写さない。 */
+    private var hasCopiedAgain = false
+
     private fun open(context: Context): State {
         if (!Cpu.isSupported()) return State.UNSUPPORTED
+        val user = File(context.noBackupFilesDir, "user").apply { mkdirs() }
+        fun open(files: File) = Engine.open(
+            File(files, Files.MODEL).path,
+            File(files, Files.DICTIONARY).path,
+            user.path,
+            THREADS,
+        )
         return try {
-            val files = Files.install(context)
-            val user = File(context.noBackupFilesDir, "user").apply { mkdirs() }
-            val isOpen = Engine.open(
-                File(files, Files.MODEL).path,
-                File(files, Files.DICTIONARY).path,
-                user.path,
-                THREADS,
-            )
+            var isOpen = open(Files.install(context))
+            if (!isOpen && !hasCopiedAgain) {
+                hasCopiedAgain = true
+                isOpen = open(Files.install(context, again = true))
+            }
             if (isOpen) State.READY else State.FAILED
         } catch (_: java.io.IOException) {
             State.FAILED

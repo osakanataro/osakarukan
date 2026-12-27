@@ -103,6 +103,8 @@ class ImeService : InputMethodService() {
             return true
         }
         val key = Keys.name(code, event.metaState, event::getUnicodeChar)
+        // 押し続けている間に、何度も切り替えない
+        if (key == "Zenkaku" && event.repeatCount > 0 && code in held) return true
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
         val isPlain = !isOn && key?.length == 1
         if (key != null && !isPlain && isAllowed && Host.state == Host.State.READY) {

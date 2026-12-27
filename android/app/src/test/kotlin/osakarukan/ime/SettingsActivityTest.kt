@@ -4,9 +4,11 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.Switch
 import java.io.ByteArrayOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -18,6 +20,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class)
@@ -39,15 +43,43 @@ class SettingsActivityTest {
         assertEquals(wanted, preferences())
     }
 
+    /** 保存できなかった変更は画面にも残さず、設定画面のない端末でも落ちない。 */
+    @Test
+    fun failuresAreShownAndUndone() {
+        assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        settle()
+        val before = preferences()
+        fun switch() = activity.button("予測変換") as Switch
+        ReflectionHelpers.setField(Host, "state", Host.State.FAILED)
+        switch().performClick()
+        repeat(5) {
+            Thread.sleep(50)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertEquals(before.prediction, switch().isChecked)
+        assertEquals("変換エンジンを使えません", ShadowToast.getTextOfLatestToast())
+        ReflectionHelpers.setField(Host, "state", Host.State.READY)
+        assertEquals(before, preferences())
+
+        shadowOf(activity.application).checkActivities(true)
+        activity.press("1. ")
+        assertTrue(ShadowToast.getTextOfLatestToast().startsWith("この端末では"))
+    }
+
     private fun SettingsActivity.press(name: String) {
+        val button = button(name)
+        assertTrue(button.isEnabled)
+        button.performClick()
+    }
+
+    private fun SettingsActivity.button(name: String): Button {
         fun find(view: View): Button? = when (view) {
             is Button -> view.takeIf { it.text.startsWith(name) }
             is ViewGroup -> List(view.childCount, view::getChildAt).firstNotNullOfOrNull(::find)
             else -> null
         }
-        val button = find(window.decorView)!!
-        assertTrue(button.isEnabled)
-        button.performClick()
+        return find(window.decorView)!!
     }
 
     private fun confirm() {

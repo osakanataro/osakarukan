@@ -19,6 +19,7 @@ import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,6 +49,9 @@ class SettingsActivity : Activity() {
      */
     private var isShowing = true
 
+    /** 最後に確かめた設定。 */
+    private var saved: Preferences? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val column = LinearLayout(this).apply {
@@ -65,7 +69,7 @@ class SettingsActivity : Activity() {
         message = note("変換エンジンを読み込んでいます")
         note("\n使い始めるには、1と2の順に押してください。")
         button("1. osakarukanを有効にする") {
-            startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
+            launch(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
         }
         button("2. osakarukanに切り替える") {
             getSystemService(InputMethodManager::class.java).showInputMethodPicker()
@@ -74,7 +78,7 @@ class SettingsActivity : Activity() {
 
         note("物理キーボードは、日本語配列として扱います。記号が刻印と違うときは、配列を選んでください。")
         button("物理キーボードの配列を選ぶ") {
-            startActivity(Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS))
+            launch(Intent(Settings.ACTION_HARD_KEYBOARD_SETTINGS))
         }
 
         note("\nキー割り当て")
@@ -132,6 +136,21 @@ class SettingsActivity : Activity() {
         }
     }
 
+    /** 操作の結果を知らせる。[message]は上の端にあり、下まで送っていると見えない。 */
+    private fun say(text: String?) {
+        message.text = text
+        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    }
+
+    /** Androidの設定画面を開く。その画面がない端末もある。 */
+    private fun launch(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            say("この端末では、設定画面を開けません。Androidの設定から開いてください")
+        }
+    }
+
     private fun enable(isEnabled: Boolean) {
         val controls = List(styles.childCount, styles::getChildAt) +
             listOf(prediction, correction, learning, marks, following, clear, export, tune)
@@ -139,18 +158,25 @@ class SettingsActivity : Activity() {
         if (!isEnabled) untune.isEnabled = false
     }
 
+    private fun fill(preferences: Preferences) {
+        isShowing = true
+        styles.check(STYLES.indexOfFirst { it.first == preferences.style } + 1)
+        prediction.isChecked = preferences.prediction
+        correction.isChecked = preferences.correction
+        learning.isChecked = preferences.learning
+        marks.isChecked = preferences.marks
+        following.isChecked = preferences.following
+        isShowing = false
+    }
+
     private fun show(result: Result<JSONObject>) {
-        result.onFailure { message.text = it.message }
+        result.onFailure {
+            say(it.message)
+            // 変えられなかったときは、画面を前の状態に戻す
+            saved?.let(::fill)
+        }
         result.onSuccess { report ->
-            val preferences = Protocol.preferences(report)
-            isShowing = true
-            styles.check(STYLES.indexOfFirst { it.first == preferences.style } + 1)
-            prediction.isChecked = preferences.prediction
-            correction.isChecked = preferences.correction
-            learning.isChecked = preferences.learning
-            marks.isChecked = preferences.marks
-            following.isChecked = preferences.following
-            isShowing = false
+            fill(Protocol.preferences(report).also { saved = it })
             enable(true)
             val tuning = Protocol.tuning(report)
             untune.isEnabled = tuning != null
@@ -189,7 +215,7 @@ class SettingsActivity : Activity() {
         "すべて削除",
     ) {
         Host.manage(Protocol.CLEAR_LEARNING) { result ->
-            message.text = result.fold({ "学習した記録をすべて削除しました" }, { it.message })
+            say(result.fold({ "学習した記録をすべて削除しました" }, { it.message }))
         }
     }
 
@@ -211,7 +237,7 @@ class SettingsActivity : Activity() {
         try {
             startActivityForResult(intent.addCategory(Intent.CATEGORY_OPENABLE), code)
         } catch (_: ActivityNotFoundException) {
-            message.text = "ファイルを選ぶ画面を開けません"
+            say("ファイルを選ぶ画面を開けません")
         }
     }
 
@@ -225,7 +251,7 @@ class SettingsActivity : Activity() {
     /** 記録を続きから読み、すべてそろったら[file]に書く。 */
     private fun write(file: Uri, lines: List<String> = emptyList()) {
         Host.manage(Protocol.export(lines.size)) { result ->
-            result.onFailure { message.text = it.message }
+            result.onFailure { say(it.message) }
             result.onSuccess { report ->
                 val page = Protocol.export(report)
                 val all = lines + page.items
@@ -234,7 +260,7 @@ class SettingsActivity : Activity() {
                 val isWritten = runCatching {
                     contentResolver.openOutputStream(file, "wt")!!.use { it.write(text.toByteArray()) }
                 }.isSuccess
-                message.text = if (isWritten) "記録を書き出しました" else "ファイルに書き込めません"
+                say(if (isWritten) "記録を書き出しました" else "ファイルに書き込めません")
             }
         }
     }
@@ -244,7 +270,7 @@ class SettingsActivity : Activity() {
             contentResolver.openInputStream(file)!!.use { it.readNBytesUpTo(MAX_TUNING + 1) }
         }.getOrNull()
         if (text == null || text.isEmpty() || text.size > MAX_TUNING) {
-            message.text = "調整ファイルを読めません"
+            say("調整ファイルを読めません")
         } else {
             useTuning(text.decodeToString(), "調整ファイルを読み込みました")
         }
@@ -264,7 +290,7 @@ class SettingsActivity : Activity() {
     private fun useTuning(text: String, done: String) {
         Host.manage(Protocol.tune(text)) { result ->
             show(result)
-            if (result.isSuccess) message.text = done
+            if (result.isSuccess) say(done)
         }
     }
 
