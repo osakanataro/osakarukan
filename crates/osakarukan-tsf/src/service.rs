@@ -77,6 +77,8 @@ pub struct State {
     /// 最後に確定した文字。カーソルがその直後を離れたら空にする。
     last: RefCell<String>,
     watched: RefCell<Option<Watched>>,
+    /// 欄を移った回数。前の欄について後から分かったことを、今の欄に使わない。
+    moves: Cell<u32>,
     _alive: Alive,
 }
 
@@ -91,6 +93,7 @@ impl TextService {
             on: Cell::new(false),
             last: RefCell::default(),
             watched: RefCell::default(),
+            moves: Cell::default(),
             _alive: Alive::new(),
         }))
     }
@@ -225,12 +228,24 @@ impl TextService_Impl {
     /// その欄は、画面キーボードがカーソルの有無で見分ける。
     fn tell_focus(&self, document: Option<&ITfDocumentMgr>) {
         let context = document.and_then(|document| unsafe { document.GetTop() }.ok());
-        let field = context.filter(|context| !is_old(context) && !is_disabled(context));
-        self.connection.borrow_mut().tell_focus(field.is_some());
-        if let (Some(context), Ok(active)) = (field, self.active()) {
+        let context = context.filter(|context| !is_old(context));
+        let is_open = context.as_ref().is_some_and(|c| !is_disabled(c));
+        self.connection.borrow_mut().tell_focus(is_open);
+        let now = self.moves.get().wrapping_add(1);
+        self.moves.set(now);
+        if let (Some(context), Ok(active)) = (context, self.active()) {
             let service = self.to_object();
             edit::describe(&context, active.client, move |field| {
-                service.connection.borrow_mut().tell_field(field);
+                // ブラウザーは、文字を打てるパスワードの欄でも、日本語入力を禁じる
+                let is_field = is_open || field == osakarukan_ipc::Field::Password;
+                if !is_field || service.moves.get() != now {
+                    return;
+                }
+                let mut connection = service.connection.borrow_mut();
+                if !is_open {
+                    connection.tell_focus(true);
+                }
+                connection.tell_field(field);
             });
         }
     }

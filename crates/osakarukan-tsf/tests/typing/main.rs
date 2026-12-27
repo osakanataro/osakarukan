@@ -605,7 +605,23 @@ fn types_into_an_application_without_registration() {
     let disabled = disabled.unwrap();
     unsafe { disabled.SetValue(app.client, &number(1)).unwrap() };
     assert!(!app.key(b'A'.into()));
+    // それでも画面キーボードは、パスワードの欄だけでは使えるようにする
+    let page = field::Page::of(&app.seen);
+    let glances = watch();
+    let enter = |scopes| {
+        app.scopes.replace(scopes);
+        unsafe { focus.OnSetFocus(&page, &page).unwrap() };
+        pump();
+        std::thread::sleep(Duration::from_millis(200));
+        let last = glances.try_iter().last();
+        last.map(|glance| (glance.focused, glance.field.1))
+    };
+    let password = osakarukan_ipc::Field::Password;
+    assert_eq!(enter(vec![IS_PASSWORD]), Some((true, password)));
+    assert!(!app.key(b'A'.into()));
+    assert!(enter(Vec::new()).is_some_and(|(focused, _)| !focused));
     unsafe { disabled.SetValue(app.client, &number(0)).unwrap() };
+    unsafe { focus.OnSetFocus(&app.document, &app.document).unwrap() };
 
     // 変換プロセスが落ちても、アプリは固まらず、文字も残る
     app.type_keys("e");
