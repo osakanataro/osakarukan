@@ -33,6 +33,8 @@ pub struct Store {
     tuning: Option<Tuning>,
     /// 書き出している途中の行。何回かに分けて送る間に確定しても、ずれないように取っておく。
     export: Vec<String>,
+    /// 読めなかったファイルを、手が空いたときに開き直す残りの回数。
+    retries: u32,
 }
 
 impl Store {
@@ -48,6 +50,7 @@ impl Store {
             settings,
             tuning,
             export: Vec::new(),
+            retries: 30,
         };
         store.read(engine);
         store
@@ -63,6 +66,16 @@ impl Store {
             engine.user = UserDictionary::open(&self.folder.join("user.tsv")).ok();
         }
         self.apply(engine);
+    }
+
+    /// 始めたときに読めなかった学習とユーザー辞書を、手が空いたときに開き直す。
+    ///
+    /// ほかのプログラムが使っていただけなら、設定画面を開かなくても使えるようになる。
+    pub fn retry(&mut self, engine: &mut Engine) {
+        if self.retries > 0 && (engine.learning.is_none() || engine.user.is_none()) {
+            self.retries -= 1;
+            self.read(engine);
+        }
     }
 
     pub fn style(&self) -> Style {

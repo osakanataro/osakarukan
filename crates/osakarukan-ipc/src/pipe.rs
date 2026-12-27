@@ -23,8 +23,8 @@ use windows::Win32::Security::{
     ACL, GetAce, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
     LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     RevertToSelf, SECURITY_ATTRIBUTES, SYSTEM_MANDATORY_LABEL_ACE, TOKEN_INFORMATION_CLASS,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenIntegrityLevel,
-    TokenIsAppContainer, TokenUser,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenElevationType,
+    TokenElevationTypeDefault, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -38,7 +38,6 @@ use windows::Win32::System::Pipes::{
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT, PeekNamedPipe,
 };
-use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::SystemServices::{
     SECURITY_MANDATORY_MEDIUM_RID, SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
@@ -47,7 +46,7 @@ use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken,
     OpenThreadToken, WaitForSingleObject,
 };
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 use crate::{Answer, Glance, Manage, Reply, Request, encode, read};
 
@@ -126,28 +125,19 @@ pub fn may_start_server() -> bool {
     };
     match (is_set(TokenElevation), is_set(TokenIsAppContainer)) {
         (Ok(false), Ok(false)) => true,
-        // UACを切ったPCでは、管理者のアプリはどれも管理者として動くので、ほかに始められるものがない
-        (Ok(true), Ok(false)) => is_uac_off() && !is_system(),
+        // UACを切ったPCや、組み込みのAdministratorでは、アプリはどれも管理者として動くので、
+        // ほかに始められるものがない
+        (Ok(true), Ok(false)) => !is_raised() && !is_system(),
         _ => false,
     }
 }
 
-/// UACが切られているか。分からなければ`false`。
-fn is_uac_off() -> bool {
-    let mut value = 1_u32;
-    let mut size = size_of::<u32>() as u32;
-    let read = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"),
-            w!("EnableLUA"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&raw mut value).cast()),
-            Some(&mut size),
-        )
-    };
-    read.is_ok() && value == 0
+/// UACで、普通の権限から管理者に上げて動いているか。分からなければ`true`。
+fn is_raised() -> bool {
+    let mut value = [0; 4];
+    // 普通の権限と使い分けていないときだけ「標準」になる
+    token_information(TokenElevationType, &mut value).is_err()
+        || i32::from_ne_bytes(value) != TokenElevationTypeDefault.0
 }
 
 /// サインインの画面など、Windows自身として動いているか。分からなければ`true`。

@@ -49,6 +49,14 @@ impl Hints {
         self.0.push_back(Hint { touched, since });
     }
 
+    /// 入力先が替わった。前の入力先に届かなかったキーの知らせを、次のキーに使わない。
+    ///
+    /// 新しい入力先で触れたキーの知らせは、入力先が替わったことより先に届きうるので残す。
+    pub fn move_to_another(&mut self) {
+        const JUST_NOW: Duration = Duration::from_millis(500);
+        self.0.retain(|hint| hint.since.elapsed() < JUST_NOW);
+    }
+
     /// DLLから届いたキーに、触れた場所の近くのキーを添える。代わりのキーは、元の文字に戻す。
     pub fn apply(&mut self, request: Request) -> Request {
         let find = |sent: &str| {
@@ -110,9 +118,9 @@ impl Watchers {
         self.change(|now| now.enabled = enabled);
     }
 
-    /// キーが届いた入力先を、今の入力先とみなす。
-    pub fn select(&mut self, id: u64) {
-        self.current = Some(id);
+    /// キーが届いた入力先を、今の入力先とみなす。替わったら`true`。
+    pub fn select(&mut self, id: u64) -> bool {
+        self.current.replace(id) != Some(id)
     }
 
     /// 入力先`id`に出ているもの。裏のアプリの片付けなどでは、今の入力先の表示を変えない。
@@ -126,13 +134,15 @@ impl Watchers {
         }
     }
 
-    pub fn focus(&mut self, id: u64, focused: bool, screen: Screen) {
+    /// 欄に移ったか、離れた。入力先が替わったら`true`。
+    pub fn focus(&mut self, id: u64, focused: bool, screen: Screen) -> bool {
         // 前の入力先からの「離れた」は、次の入力先の「移った」より後に届くことがある
         if !focused && self.current != Some(id) {
-            return;
+            return false;
         }
-        self.current = Some(id);
+        let is_moved = self.select(id);
         self.change(|now| (now.focused, now.screen) = (focused, screen));
+        is_moved
     }
 
     /// 入力先`id`が移った欄の種類。
@@ -256,6 +266,22 @@ mod tests {
             hints.add(touched("t"), old);
             assert!(matches!(hints.apply(press("t")), Request::Press(_)));
         }
+    }
+
+    #[test]
+    fn lost_hints_do_not_shift_the_keys_of_the_next_application() {
+        let now = Instant::now();
+        let Some(old) = now.checked_sub(Duration::from_secs(2)) else {
+            return;
+        };
+        let mut hints = Hints::default();
+        // 「…」に触れたが、キーはどこにも届かなかった
+        hints.add(touched("…"), old);
+        hints.add(touched("〜"), now);
+        hints.move_to_another();
+        let pressed = hints.apply(press(STAND_IN));
+        assert!(matches!(pressed, Request::Touch { key, .. } if key == "〜"));
+        assert!(hints.0.is_empty());
     }
 
     #[test]

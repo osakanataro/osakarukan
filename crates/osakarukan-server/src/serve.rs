@@ -198,12 +198,17 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     }
                 };
                 let is_press = matches!(request, Request::Press(_));
+                // アプリに渡すキーは`Press`では来ないので、`Test`でも入力先を替える
+                if (is_press || matches!(request, Request::Test(_))) && watchers.select(id) {
+                    hints.move_to_another();
+                }
+                if matches!(request, Request::Suggest) && due == Some(id) {
+                    // まだ済んでいなければ、ここで済ませないと、変換が候補に加わらない
+                    let _ = input.prepare_suggestion(engine);
+                }
                 let request = hints.apply(request);
                 let answer = answer(engine, input, &request, store.marks());
                 // 予測だけを先に見せると、変換を加えたときに並びがずれて、押し間違える
-                if is_press {
-                    watchers.select(id);
-                }
                 if !(is_press && answer.screen.is_typing()) {
                     watchers.show(id, &answer.screen);
                 }
@@ -226,7 +231,9 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     .get(&id)
                     .map(|input| screen(input, store.marks()))
                     .unwrap_or_default();
-                watchers.focus(id, focused, screen);
+                if watchers.focus(id, focused, screen) {
+                    hints.move_to_another();
+                }
             }
             Ok(Event::Field(id, field)) => watchers.field(id, field),
             Ok(Event::Near(touched, since)) => hints.add(touched, since),
@@ -256,6 +263,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
+                store.retry(engine);
                 // 保存できなくても入力は続けられる。次の機会にもう一度試す
                 if let Some(learning) = &mut engine.learning {
                     let _ = learning.save();

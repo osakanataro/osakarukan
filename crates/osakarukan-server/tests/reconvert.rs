@@ -146,4 +146,41 @@ fn readings_are_found_for_selected_text() {
         times[times.len() - 1]
     );
     assert!(right * 10 >= TEXTS.len() * 8);
+    follows_the_application_being_typed_into(client);
+}
+
+/// 日本語入力がオフのアプリに移ると、キーがアプリに渡るだけでも、画面キーボードの表示がオフになる。
+fn follows_the_application_being_typed_into(mut on: Client) {
+    let preferences = Preferences {
+        style: "ms-ime".into(),
+        learning: true,
+        prediction: true,
+        correction: false,
+        keyboard: true,
+        following: false,
+        marks: false,
+    };
+    let mut settings = Client::connect().unwrap();
+    let set = settings.manage(Manage::Set(preferences), TIMEOUT);
+    set.unwrap().unwrap();
+    let (sender, glances) = std::sync::mpsc::channel();
+    let mut watcher = Client::connect().unwrap();
+    std::thread::spawn(move || {
+        watcher.watch(|glance| {
+            let _ = sender.send(glance.screen.on);
+        })
+    });
+    let latest = || {
+        let mut last = None;
+        while let Ok(is_on) = glances.recv_timeout(Duration::from_millis(300)) {
+            last = Some(is_on);
+        }
+        last
+    };
+    on.request(&Request::Press("a".into()), TIMEOUT).unwrap();
+    assert_eq!(latest(), Some(true));
+    let mut off = Client::connect().unwrap();
+    let test = Request::Test("a".into());
+    assert!(!off.request(&test, TIMEOUT).unwrap().consumed);
+    assert_eq!(latest(), Some(false));
 }

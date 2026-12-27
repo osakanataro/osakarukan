@@ -86,6 +86,7 @@ impl Session {
     }
 
     pub fn save(&mut self) {
+        self.store.retry(&mut self.engine);
         if let Some(learning) = &mut self.engine.learning {
             // 保存できなくても入力は続けられる。次の機会にもう一度試す
             let _ = learning.save();
