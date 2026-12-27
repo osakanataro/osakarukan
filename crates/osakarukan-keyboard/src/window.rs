@@ -105,6 +105,8 @@ struct State {
     is_automatic: bool,
     /// 欄にいる間に閉じられた。同じ欄では、もう出さない。
     is_dismissed: bool,
+    /// 最後に縦線が出ていたウィンドウ。欄を移ったかを見分ける。
+    caret: Option<HWND>,
     /// 欄にいないことが続いた回数。
     away: u32,
     is_docked: bool,
@@ -240,6 +242,7 @@ impl State {
             is_shown: false,
             is_automatic: false,
             is_dismissed: false,
+            caret: None,
             away: 0,
             is_docked: false,
             button_at: 0.7,
@@ -356,6 +359,8 @@ impl State {
         };
         if self.field != number {
             self.field = number;
+            // 閉じたのは、前の欄でのこと
+            self.is_dismissed = false;
             look.shift = Shift::Off;
             look.page = if field == Field::Number {
                 SYMBOLS
@@ -375,6 +380,7 @@ impl State {
             return;
         }
         self.is_password = is_password;
+        self.is_dismissed &= !is_password;
         let look = if is_password {
             Look {
                 is_allowed: false,
@@ -395,6 +401,9 @@ impl State {
     fn choose(&self, x: f32) -> Vec<Typed> {
         // 打ったばかりで、まだ前のキーの候補が見えている
         if self.typed.is_some_and(|time| time.elapsed() < STALE) {
+            return Vec::new();
+        }
+        if x < self.bar().left {
             return Vec::new();
         }
         let x = x + self.scroll;
@@ -555,13 +564,14 @@ fn is_touching() -> bool {
     unsafe { GetCursorInfo(&mut info) }.is_ok() && info.flags == CURSOR_SUPPRESSED
 }
 
-/// 前面のアプリに、文字を入れる縦線が出ているか。
-fn has_caret() -> bool {
+/// 前面のアプリで、文字を入れる縦線が出ているウィンドウ。
+fn caret() -> Option<HWND> {
     let mut info = GUITHREADINFO {
         cbSize: size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
-    unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && !info.hwndCaret.is_invalid()
+    let is_known = unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok();
+    (is_known && !info.hwndCaret.is_invalid()).then_some(info.hwndCaret)
 }
 
 /// 少し前に、キーかマウスかタッチの操作があったか。
@@ -744,7 +754,12 @@ impl App {
     fn look(&self) {
         let mut state = self.state.borrow_mut();
         let is_touching = is_touching();
-        let is_known = state.focused || has_caret();
+        let caret = caret();
+        if caret.is_some() && state.caret != caret {
+            state.caret = caret;
+            state.is_dismissed = false;
+        }
+        let is_known = state.focused || caret.is_some();
         if is_known {
             state.set_password(false);
         } else if state.enabled

@@ -386,6 +386,33 @@ fn types_by_touch() {
     keyboard.strip((width.right - width.left) as f32 - 20.0);
     wait("閉じない", || (!is_shown(main)).then_some(()));
 
+    // 閉じた後でも、別の欄に触れれば出る
+    let other = unsafe {
+        let style = WS_POPUP | WS_VISIBLE | WS_BORDER;
+        let (top, class) = (WS_EX_TOPMOST, w!("EDIT"));
+        let made = CreateWindowExW(
+            top, class, None, style, 200, 200, 600, 60, None, None, None, None,
+        );
+        made.unwrap()
+    };
+    unsafe { ImmAssociateContext(other, HIMC::default()) };
+    pass(Duration::from_millis(300));
+    touch(other, 300.0, 30.0, TAP, 0.0);
+    wait("別の欄に触れても出ない", || {
+        is_shown(main).then_some(())
+    });
+    keyboard.strip((width.right - width.left) as f32 - 20.0);
+    wait("閉じない", || (!is_shown(main)).then_some(()));
+    // 1つのウィンドウの中の欄は、アプリから届く知らせで見分ける
+    pass(Duration::from_millis(600));
+    assert!(!is_shown(main), "閉じた後に勝手に出た");
+    client.tell(&Request::Field(Field::Plain), TIMEOUT).unwrap();
+    wait("欄を移っても出ない", || {
+        is_shown(main).then_some(())
+    });
+    keyboard.strip((width.right - width.left) as f32 - 20.0);
+    wait("閉じない", || (!is_shown(main)).then_some(()));
+
     // 設定をオフにすると終わる
     let preferences = Preferences {
         style: "ms-ime".into(),

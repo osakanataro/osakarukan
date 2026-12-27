@@ -17,6 +17,8 @@ const PER_DISTANCE: f32 = 2040.0;
 const MAX_COST: f32 = 3000.0;
 /// 端で、触れた位置を外側へずらす幅。キーの幅に対する割合。中央に近いほど小さくする。
 const OUTWARD: f32 = 0.2;
+/// 左右の空白で、端のキーに触れたとみなす幅。キーの幅に対する割合。
+const MARGIN: f32 = 0.25;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Area {
@@ -189,6 +191,11 @@ impl Board {
     }
 
     fn find(&self, (x, y): (f32, f32)) -> Option<usize> {
+        let Size { left, width, .. } = self.size;
+        let margin = MARGIN * width / KEYS_IN_ROW;
+        if !(left - margin..=left + width + margin).contains(&x) {
+            return None;
+        }
         let last = self.cells.last()?.row;
         let row = ((y - self.size.strip) / self.size.row).max(0.0) as usize;
         let row = row.min(last);
@@ -611,6 +618,26 @@ mod tests {
         assert_eq!((tap(248.0, 2.0), tap(252.0, 2.0)), ("".into(), "Z".into()));
         assert_eq!(tap(948.0, 2.0), "m");
         assert_eq!(tap(952.0, 2.0), "Backspace");
+    }
+
+    #[test]
+    fn the_space_beside_the_keys_types_nothing() {
+        let mut hand = Hand::new(true);
+        // キーは100から1100まで
+        for (x, row, name) in [
+            (60.0, 0.0, None),
+            (60.0, 3.0, None),
+            (1140.0, 2.0, None),
+            (1140.0, 3.0, None),
+            (90.0, 0.0, Some("q")),
+            (1110.0, 0.0, Some("p")),
+            (1110.0, 3.0, Some("Enter")),
+        ] {
+            let at = (x, 40.0 + 60.0 * row + 30.0);
+            hand.board.down(at, 1, hand.now);
+            let typed = hand.board.up(at, 1, hand.now).map(|typed| typed.name);
+            assert_eq!(typed.as_deref(), name, "{x} {row}");
+        }
     }
 
     #[test]

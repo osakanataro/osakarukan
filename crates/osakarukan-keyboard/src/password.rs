@@ -13,6 +13,8 @@ use windows::core::Result;
 
 /// 答えない相手を待つ上限（ミリ秒）。
 const TIMEOUT: u32 = 500;
+/// 続けて答えなかったときに、パスワードの欄にいないとみなす回数。
+const FAILURES: u32 = 3;
 
 /// 尋ねるための窓口。答えを待つ間も、画面キーボードは止まらない。
 pub struct Asker(SyncSender<()>);
@@ -45,10 +47,22 @@ fn answer(questions: &Receiver<()>, tell: impl Fn(bool)) -> Result<()> {
             CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
         automation.SetConnectionTimeout(TIMEOUT)?;
         automation.SetTransactionTimeout(TIMEOUT)?;
+        let mut failures = 0;
         loop {
             let element = automation.GetFocusedElement();
-            let is_password = element.and_then(|element| element.CurrentIsPassword());
-            tell(is_password.is_ok_and(|is| is.as_bool()));
+            match element.and_then(|element| element.CurrentIsPassword()) {
+                Ok(is_password) => {
+                    failures = 0;
+                    tell(is_password.as_bool());
+                }
+                // 忙しい相手は、答えないことがある。続けて答えなければ、欄はないとみなす
+                Err(_) => {
+                    failures += 1;
+                    if failures >= FAILURES {
+                        tell(false);
+                    }
+                }
+            }
             if questions.recv().is_err() {
                 return Ok(());
             }

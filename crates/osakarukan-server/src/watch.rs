@@ -1,5 +1,6 @@
 //! 画面キーボードとの連絡。
 
+use std::collections::VecDeque;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -17,37 +18,63 @@ pub enum Touched {
     Following(usize),
 }
 
-/// 画面キーボードからの知らせ。同じキーか代わりのキーが、この後すぐにDLLから届く。
-pub struct Hint {
-    pub touched: Touched,
-    pub since: Instant,
+struct Hint {
+    touched: Touched,
+    since: Instant,
 }
 
 impl Hint {
+    /// DLLから届いたキー`sent`の知らせか。
+    fn fits(&self, sent: &str) -> bool {
+        /// 変換を待つ間に続けて打つと、届くまでに時間がかかる。
+        const FRESH: Duration = Duration::from_secs(3);
+        match &self.touched {
+            // 代わりのキーで送るのは、キーボードの配列にない文字だけ
+            Touched::Key { key, .. } if sent == STAND_IN => !key.is_ascii(),
+            Touched::Key { key, .. } => key == sent && self.since.elapsed() < FRESH,
+            Touched::Following(_) => sent == STAND_IN,
+        }
+    }
+}
+
+/// 画面キーボードからの知らせ。同じキーか代わりのキーが、この後に同じ順でDLLから届く。
+#[derive(Default)]
+pub struct Hints(VecDeque<Hint>);
+
+impl Hints {
+    pub fn add(&mut self, touched: Touched, since: Instant) {
+        /// これより古いものは、キーがほかへ渡り、もう届かない。
+        const LOST: Duration = Duration::from_secs(10);
+        self.0.retain(|hint| hint.since.elapsed() < LOST);
+        self.0.push_back(Hint { touched, since });
+    }
+
     /// DLLから届いたキーに、触れた場所の近くのキーを添える。代わりのキーは、元の文字に戻す。
-    pub fn apply(hint: &mut Option<Self>, request: Request) -> Request {
-        const FRESH: Duration = Duration::from_secs(1);
-        let fits = |hint: &Self, sent: &str| {
-            let is_same = matches!(&hint.touched, Touched::Key { key, .. } if key == sent);
-            (is_same || sent == STAND_IN) && hint.since.elapsed() < FRESH
+    pub fn apply(&mut self, request: Request) -> Request {
+        let find = |sent: &str| {
+            let found = self.0.iter().position(|hint| hint.fits(sent));
+            // 配列によっては、英数字の記号も代わりのキーで届く
+            found.or_else(|| (sent == STAND_IN && !self.0.is_empty()).then_some(0))
         };
         match request {
             // この後に`Press`が来るので、まだ使わない
-            Request::Test(key) => match hint {
-                Some(hint) if fits(hint, &key) => Request::Test(match &hint.touched {
-                    Touched::Key { key, .. } => key.clone(),
-                    // 日本語入力がオンの間は、必ず受け取るキー
-                    Touched::Following(_) => "a".into(),
-                }),
-                _ => Request::Test(key),
-            },
-            Request::Press(key) => match hint.take() {
-                Some(hint) if fits(&hint, &key) => match hint.touched {
-                    Touched::Key { key, near } => Request::Touch { key, near },
-                    Touched::Following(index) => Request::Follow(index),
-                },
-                _ => Request::Press(key),
-            },
+            Request::Test(key) => Request::Test(match find(&key).map(|at| &self.0[at].touched) {
+                Some(Touched::Key { key, .. }) => key.clone(),
+                // 日本語入力がオンの間は、必ず受け取るキー
+                Some(Touched::Following(_)) => "a".into(),
+                None => key,
+            }),
+            Request::Press(key) => {
+                let Some(at) = find(&key) else {
+                    return Request::Press(key);
+                };
+                // 前に残っているものは、届かなかったキーの知らせ
+                match self.0.drain(..=at).next_back().map(|hint| hint.touched) {
+                    Some(Touched::Key { key, near }) => Request::Touch { key, near },
+                    Some(Touched::Following(index)) => Request::Follow(index),
+                    None => Request::Press(key),
+                }
+            }
             request => request,
         }
     }
@@ -186,48 +213,63 @@ mod tests {
         assert_eq!(watchers.now.screen, Screen::default());
     }
 
+    fn touched(key: &str) -> Touched {
+        Touched::Key {
+            key: key.into(),
+            near: vec![('r', 100)],
+        }
+    }
+
+    fn press(key: &str) -> Request {
+        Request::Press(key.into())
+    }
+
     #[test]
     fn hints_are_used_only_for_the_same_key() {
-        let hint = |since| {
-            Some(Hint {
-                touched: Touched::Key {
-                    key: "t".into(),
-                    near: vec![('r', 100)],
-                },
-                since,
-            })
-        };
         let now = Instant::now();
-        let mut fresh = hint(now);
-        let press = |key: &str| Request::Press(key.into());
-        let touched = Hint::apply(&mut fresh, press("t"));
-        assert!(matches!(touched, Request::Touch { near, .. } if near == [('r', 100)]));
-        assert!(fresh.is_none());
-        assert!(matches!(
-            Hint::apply(&mut hint(now), press("y")),
-            Request::Press(_)
-        ));
-        let mut stand_in = hint(now);
-        let tested = Hint::apply(&mut stand_in, Request::Test(STAND_IN.into()));
+        let mut hints = Hints::default();
+        hints.add(touched("t"), now);
+        // 物理キーボードのキーが先に届いても、知らせは残る
+        assert!(matches!(hints.apply(press("y")), Request::Press(_)));
+        let tested = hints.apply(Request::Test("t".into()));
         assert!(matches!(tested, Request::Test(key) if key == "t"));
-        let pressed = Hint::apply(&mut stand_in, press(STAND_IN));
-        assert!(matches!(pressed, Request::Touch { key, .. } if key == "t"));
-        let follow = || {
-            Some(Hint {
-                touched: Touched::Following(2),
-                since: now,
-            })
-        };
-        let pressed = Hint::apply(&mut follow(), press(STAND_IN));
-        assert!(matches!(pressed, Request::Follow(2)));
-        // 物理キーボードのキーが先に届いたら、そのキーを打つ
-        let pressed = Hint::apply(&mut follow(), press("k"));
-        assert!(matches!(pressed, Request::Press(key) if key == "k"));
+        let pressed = hints.apply(press("t"));
+        assert!(matches!(pressed, Request::Touch { near, .. } if near == [('r', 100)]));
+        assert!(matches!(hints.apply(press("t")), Request::Press(_)));
+
+        hints.add(Touched::Following(2), now);
+        assert!(matches!(hints.apply(press("k")), Request::Press(key) if key == "k"));
+        assert!(matches!(hints.apply(press(STAND_IN)), Request::Follow(2)));
         if let Some(old) = now.checked_sub(Duration::from_secs(5)) {
-            assert!(matches!(
-                Hint::apply(&mut hint(old), press("t")),
-                Request::Press(_)
-            ));
+            hints.add(touched("t"), old);
+            assert!(matches!(hints.apply(press("t")), Request::Press(_)));
         }
+    }
+
+    #[test]
+    fn hints_wait_in_order_while_a_conversion_is_running() {
+        let mut hints = Hints::default();
+        // 先に知らせだけが続けて届き、キーは後から届く
+        for key in ["k", "a", "…", "a", "〜"] {
+            hints.add(touched(key), Instant::now());
+        }
+        for (sent, meant) in [
+            ("k", "k"),
+            ("a", "a"),
+            (STAND_IN, "…"),
+            ("a", "a"),
+            (STAND_IN, "〜"),
+        ] {
+            let tested = hints.apply(Request::Test(sent.into()));
+            assert!(matches!(tested, Request::Test(key) if key == meant));
+            let pressed = hints.apply(press(sent));
+            assert!(matches!(pressed, Request::Touch { key, .. } if key == meant));
+        }
+        // 届かなかったキーがあっても、代わりのキーは別の文字にならない
+        hints.add(touched("k"), Instant::now());
+        hints.add(touched("…"), Instant::now());
+        let pressed = hints.apply(press(STAND_IN));
+        assert!(matches!(pressed, Request::Touch { key, .. } if key == "…"));
+        assert!(hints.0.is_empty());
     }
 }

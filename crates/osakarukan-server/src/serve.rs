@@ -13,7 +13,7 @@ use osakarukan_host::{Store, answer, screen};
 use osakarukan_ipc::pipe::{For, Listener, is_trusted};
 use osakarukan_ipc::{Answer, Field, Glance, Manage, Reply, Request, read, write};
 
-use crate::watch::{Hint, Touched, Watchers, start_keyboard};
+use crate::watch::{Hints, Touched, Watchers, start_keyboard};
 
 /// 確定してから学習を保存するまでの時間。続けて打っている間は保存しない。
 const SAVE_AFTER: Duration = Duration::from_secs(1);
@@ -69,7 +69,7 @@ enum Event {
     Manage(Manage, Sender<Answer>),
     Focus(u64, bool),
     Field(u64, Field),
-    Near(Hint),
+    Near(Touched, Instant),
     Watch(Sender<Glance>),
     Closed(u64),
 }
@@ -114,7 +114,7 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
     let (answer, answers) = channel();
     let hint = |touched, pipe: &mut File| -> Result<()> {
         let since = Instant::now();
-        events.send(Event::Near(Hint { touched, since }))?;
+        events.send(Event::Near(touched, since))?;
         // この後に打つキーより先に届いたことだけを伝える
         Ok(write(pipe, &Reply::default())?)
     };
@@ -172,7 +172,7 @@ fn limit_following(engine: &mut Engine, store: &Store) {
 fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> Result<()> {
     let mut inputs: HashMap<u64, Input> = HashMap::new();
     let mut watchers = Watchers::new(store.keyboard());
-    let mut hint: Option<Hint> = None;
+    let mut hints = Hints::default();
     // 手が空いたら、候補を前もって求める入力先
     let mut ahead: Option<u64> = None;
     limit_following(engine, store);
@@ -194,7 +194,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                     }
                 };
                 let is_press = matches!(request, Request::Press(_));
-                let request = Hint::apply(&mut hint, request);
+                let request = hints.apply(request);
                 let answer = answer(engine, input, &request, store.marks());
                 // 予測だけを先に見せると、変換を加えたときに並びがずれて、押し間違える
                 let is_typing = is_press && answer.screen.is_typing();
@@ -230,7 +230,7 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 watchers.focus(id, focused, screen);
             }
             Ok(Event::Field(id, field)) => watchers.field(id, field),
-            Ok(Event::Near(next)) => hint = Some(next),
+            Ok(Event::Near(touched, since)) => hints.add(touched, since),
             Ok(Event::Watch(glance)) => watchers.add(glance),
             Ok(Event::Closed(id)) => {
                 watchers.focus(id, false, Default::default());
