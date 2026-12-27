@@ -5,9 +5,11 @@ use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
+use osakarukan_ipc::pipe::TEST_NAME;
 use osakarukan_ipc::{Learned, Manage, Page, Preferences, Report, Status, Word};
 use windows::Win32::Foundation::{
-    COLORREF, FILETIME, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SYSTEMTIME, WPARAM,
+    COLORREF, ERROR_ALREADY_EXISTS, FILETIME, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+    SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
@@ -15,6 +17,7 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, SetBkMode, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR,
@@ -105,7 +108,32 @@ struct Window {
     filling: Cell<bool>,
 }
 
+/// すでに開いている設定画面があれば、前に出して`true`。
+///
+/// 2つ開くと、古い方の操作で、新しい方での変更が元に戻ってしまう。
+fn is_open(only: &HSTRING) -> Result<bool> {
+    unsafe {
+        // プロセスが終わるまで持ち続ける
+        let _ = CreateMutexW(None, false, only)?;
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return Ok(false);
+        }
+        if let Ok(other) = FindWindowW(only, None) {
+            if IsIconic(other).as_bool() {
+                let _ = ShowWindow(other, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(other);
+        }
+    }
+    Ok(true)
+}
+
 pub fn run() -> Result<()> {
+    let test = std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"));
+    let name = HSTRING::from(format!("osakarukan-settings{test}"));
+    if is_open(&name)? {
+        return Ok(());
+    }
     unsafe {
         let classes = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -113,7 +141,6 @@ pub fn run() -> Result<()> {
         };
         let _ = InitCommonControlsEx(&classes);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-        let name = w!("osakarukan-settings");
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(procedure),
@@ -121,13 +148,13 @@ pub fn run() -> Result<()> {
             hCursor: LoadCursorW(None, IDC_ARROW)?,
             hIcon: LoadIconW(None, IDI_APPLICATION)?,
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
-            lpszClassName: name,
+            lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()
         };
         RegisterClassExW(&class);
         let main = CreateWindowExW(
             WS_EX_CONTROLPARENT,
-            name,
+            &name,
             TITLE,
             WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
             CW_USEDEFAULT,

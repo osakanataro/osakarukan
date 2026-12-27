@@ -342,8 +342,12 @@ fn settings_can_be_changed_from_the_window() {
         .unwrap();
     let process = window.id();
     let _window = Process(window);
+    let class = HSTRING::from(format!(
+        "osakarukan-settings-{}",
+        std::env::var(TEST_NAME).unwrap()
+    ));
     let main = wait("設定画面が出ない", || {
-        find(process, w!("osakarukan-settings"))
+        find(process, PCWSTR(class.as_ptr()))
     });
     let screen = Screen { main, process };
     wait("設定を読めない", || {
@@ -495,7 +499,16 @@ fn settings_can_be_changed_from_the_window() {
     screen.click_and_answer(307, true);
     assert!(words(&mut client).is_empty());
 
-    // 始め直しても設定が残る
+    // もう一度開いても、2つ目の画面は出ない
+    let mut second = Command::new(env!("CARGO_BIN_EXE_osakarukan-settings"))
+        .spawn()
+        .unwrap();
+    let code = wait("2つ目の設定画面が終わらない", || {
+        second.try_wait().unwrap()
+    });
+    assert!(code.success());
+    assert!(unsafe { IsWindowVisible(main) }.as_bool());
+
     drop(client);
     drop(server);
 }
