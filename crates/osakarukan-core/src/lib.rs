@@ -104,7 +104,7 @@ impl Converter {
         if reading.is_empty() {
             return Ok(None);
         }
-        let found = self.model.convert(reading, context, 1, deadline)?;
+        let found = self.model.convert(reading, end_of(context), 1, deadline)?;
         Ok(found.and_then(|found| found.into_iter().next()))
     }
 
@@ -120,8 +120,13 @@ impl Converter {
         if reading.is_empty() {
             return Ok(Vec::new());
         }
-        let found = self.model.convert(reading, context, self.beam, None)?;
-        let mut llm = found.unwrap_or_default();
+        let mut llm = Vec::new();
+        if reading.chars().count() <= MAX_READING {
+            let found = self
+                .model
+                .convert(reading, end_of(context), self.beam, None)?;
+            llm = found.unwrap_or_default();
+        }
         llm.retain(|surface| !adds_brackets(reading, surface));
         Ok(merge(reading, shown, extra, &llm, dictionary))
     }
@@ -129,6 +134,18 @@ impl Converter {
     pub(crate) fn system_dictionary(&self) -> Option<&Dictionary> {
         self.dict.as_ref()
     }
+}
+
+/// LLMに一度に渡す読みの長さ。これより長いと、途中や終わりが抜けやすい。
+pub(crate) const MAX_READING: usize = 60;
+
+/// LLMに渡す、左の文脈の長さ。
+const MAX_CONTEXT: usize = 60;
+
+/// 文脈のうち、LLMに渡す終わりの部分。
+fn end_of(context: &str) -> &str {
+    let start = context.char_indices().rev().nth(MAX_CONTEXT - 1);
+    start.map_or(context, |(at, _)| &context[at..])
 }
 
 /// 「連絡(れんらく)」のように、入力にない括弧をLLMが付け足したか。
@@ -244,6 +261,15 @@ mod tests {
         assert!(adds_brackets("れんらく", "連絡(れんらく)"));
         assert!(!adds_brackets("（れんらく）", "（連絡）"));
         assert!(!adds_brackets("れんらく", "連絡"));
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_context_is_used() {
+        assert_eq!(end_of(""), "");
+        assert_eq!(end_of("短い"), "短い");
+        let just = "あ".repeat(MAX_CONTEXT);
+        assert_eq!(end_of(&just), just);
+        assert_eq!(end_of(&format!("漢{just}")), just);
     }
 
     #[test]

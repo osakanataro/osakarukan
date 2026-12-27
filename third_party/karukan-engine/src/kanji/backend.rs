@@ -35,7 +35,7 @@ impl ModelSource {
 }
 
 /// Cap on the tokens generated per conversion.
-const MAX_NEW_TOKENS: usize = 50;
+const MAX_NEW_TOKENS: usize = 80;
 
 /// Build a prompt in jinen format.
 ///

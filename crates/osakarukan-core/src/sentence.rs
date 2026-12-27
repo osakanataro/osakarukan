@@ -6,7 +6,7 @@ use crate::align::{Kind, Token, align, clauses};
 use crate::dictionary::Dictionary;
 use crate::learning::{Clause, Learning};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Extra, Source, symbol};
+use crate::{Candidate, Extra, MAX_READING, Source, symbol};
 
 /// 文の中で置き換える語の、読みの最小の長さ。1文字では誤って当たりやすい。
 const MIN_CHARS: usize = 2;
@@ -200,7 +200,29 @@ impl Sentences<'_> {
     }
 
     /// LLMで変換して単語に分け、登録語と学習した語に置き換える。
+    ///
+    /// 長い読みは、文節の区切りで分けて順に変換する。
     fn tokens(&self, reading: &str, context: &str) -> Result<Vec<(Token, Source)>> {
+        let mut out: Vec<(Token, Source)> = Vec::new();
+        let mut rest = reading;
+        let mut left = context.to_string();
+        while let Some((at, _)) = rest.char_indices().nth(MAX_READING) {
+            let mut clauses = clauses_of(&self.short_tokens(&rest[..at], &left)?);
+            // 終わりの文節は、語の途中で切れているかもしれないので、次に回す
+            clauses.truncate(clauses.len().saturating_sub(2).max(1));
+            let done = clauses.concat();
+            let length: usize = done.iter().map(|(t, _)| t.reading.len()).sum();
+            left.extend(done.iter().map(|(t, _)| t.surface.as_str()));
+            out.extend(done);
+            rest = &rest[length..];
+        }
+        if !rest.is_empty() {
+            out.extend(self.short_tokens(rest, &left)?);
+        }
+        Ok(out)
+    }
+
+    fn short_tokens(&self, reading: &str, context: &str) -> Result<Vec<(Token, Source)>> {
         let surface = (self.llm)(reading, context)?;
         // 突き合わせられない変換は、全体を1語として扱う
         let tokens = align(reading, &surface, self.dictionary)
@@ -222,7 +244,7 @@ impl Sentences<'_> {
                     out.push((word, Source::User));
                     if !left.is_empty() {
                         let before: String = out.iter().map(|(t, _)| t.surface.as_str()).collect();
-                        out.extend(self.tokens(&left, &format!("{context}{before}"))?);
+                        out.extend(self.short_tokens(&left, &format!("{context}{before}"))?);
                     }
                     return Ok(out);
                 }
@@ -585,6 +607,46 @@ mod tests {
 
     const SAKAMOTO: (&str, &str) = ("さかもとさんにれんらくする", "坂本さんに連絡する");
     const KANJI: (&str, &str) = ("かんじをかく", "漢字を書く");
+
+    #[test]
+    fn a_long_reading_is_converted_in_parts_without_losing_anything() {
+        let f = Fixture::new(&[]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        // 長すぎる読みでは、終わりが抜けるLLM
+        let llm = |reading: &str, context: &str| {
+            asked.borrow_mut().push((chars(reading), chars(context)));
+            let whole = reading
+                .replace("かんじを", "漢字を")
+                .replace("かく", "書く");
+            Ok(whole.chars().take(MAX_READING).collect())
+        };
+        let sentences = Sentences {
+            learning: None,
+            user: None,
+            dictionary: Some(&f.dictionary),
+            llm: &llm,
+        };
+        for count in [9, 10, 11, 25, 40] {
+            asked.borrow_mut().clear();
+            let reading = "かんじをかく".repeat(count);
+            let found = sentences.convert(&reading, "").unwrap();
+            let join = |part: fn(&Segment) -> &str| found.iter().map(part).collect::<String>();
+            assert_eq!(join(|s| &s.reading), reading);
+            assert_eq!(join(|s| &s.surface), "漢字を書く".repeat(count));
+            let asked = asked.borrow();
+            assert!(asked.iter().all(|(length, _)| *length <= MAX_READING));
+            assert_eq!(asked.len() > 1, chars(&reading) > MAX_READING);
+            // 前の部分の変換を、次の部分の文脈にする
+            assert!(asked.iter().skip(1).all(|(_, context)| *context > 0));
+        }
+        // 区切りが見つからない読みでも、止まらず、失わない
+        let kana = "ぬ".repeat(150);
+        let found = sentences.convert(&kana, "").unwrap();
+        assert_eq!(
+            found.iter().map(|s| s.surface.as_str()).collect::<String>(),
+            kana
+        );
+    }
 
     #[test]
     fn learning_a_clause_in_kana_keeps_the_other_candidates() {

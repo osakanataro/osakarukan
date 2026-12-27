@@ -349,6 +349,32 @@ fn ctrl_delete_disables_a_learned_prediction() {
 }
 
 #[test]
+fn a_disabled_prediction_does_not_come_back() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanji Space Space Enter 'kanji");
+    assert_eq!(suggested(&mut k)[0], ("感じ".into(), Source::Learned));
+    k.press("Tab Ctrl+Delete");
+    assert!(k.learned()[0].2);
+    assert_eq!(suggested(&mut k)[0].0, "漢字");
+    k.press("Space");
+    assert_eq!(k.shown(), "[漢字]");
+}
+
+#[test]
+fn a_partly_committed_sentence_is_the_context_only_until_it_ends() {
+    let mut k = Keyboard::new(Style::MsIme);
+    for end in ["Enter", "Escape Escape", "Zenkaku Zenkaku"] {
+        k.press("'kanjiwokaku Space Ctrl+Down");
+        assert_eq!(k.input.context, "漢字を");
+        k.press(end);
+        assert_eq!(k.input.context, "", "{end}");
+    }
+    k.press("'kanjiwokaku Space Ctrl+Down");
+    k.input.discard();
+    assert_eq!(k.input.context, "");
+}
+
+#[test]
 fn last_commit_can_be_disabled_only_right_after_it() {
     let mut k = Keyboard::new(Style::MsIme);
     k.press("'kanji Space Space Enter");

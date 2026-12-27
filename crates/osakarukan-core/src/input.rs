@@ -18,7 +18,7 @@ use crate::predict::{self, Prediction};
 use crate::revision::Drafts;
 use crate::sentence::Segment;
 use crate::touch::{self, Near};
-use crate::{Candidate, Source};
+use crate::{Candidate, MAX_READING, Source};
 
 /// 一度に見せる候補の数。数字キーで選べる数でもある。
 pub const PAGE: usize = 9;
@@ -81,8 +81,6 @@ pub struct Target {
 struct Reconversion {
     /// やめたときに戻す、元の文字。一部を確定した後は`None`。
     original: Option<String>,
-    /// 再変換を始める前の`Input::context`。
-    context: String,
 }
 
 /// 再変換のために覚えておく、確定の回数。
@@ -143,7 +141,7 @@ pub struct Input {
     private: bool,
     /// 入力欄が、記録しないことを望んでいる。
     private_field: bool,
-    /// 入力位置より前の文。OSごとの層が、分かるときに設定する。
+    /// 未確定の文字より前の文。文節だけを確定したときと、再変換の間だけ持つ。
     context: String,
     letters: Vec<Letter>,
     cursor: usize,
@@ -240,17 +238,13 @@ impl Input {
         }
     }
 
-    /// 入力位置より前の文を伝える。入力位置が変わるたびに呼ぶ。
-    pub fn set_context(&mut self, context: &str) {
-        self.context = context.to_string();
-    }
-
     /// 打鍵の合間に変換を進めておき、変換キーを押したときの待ち時間を減らす。
     pub fn prepare(&self, engine: &Engine) -> Result<()> {
-        if self.state == State::Typing && !self.letters.is_empty() {
-            engine
-                .converter
-                .best(&self.reading(), &self.context, None)?;
+        let reading = self.reading();
+        let is_done = self.prepared.as_ref().is_some_and(|(of, _)| *of == reading);
+        // 長い読みは分けて変換するので、全体を進めておいても使えない
+        if self.state == State::Typing && !is_done && reading.chars().count() <= MAX_READING {
+            engine.converter.best(&reading, &self.context, None)?;
         }
         Ok(())
     }
@@ -288,8 +282,9 @@ impl Input {
         self.state == State::Converting && self.candidates.is_empty() && !self.is_ahead()
     }
 
-    /// 前もって求めた候補を捨てる。学習や設定が変わったときに呼ぶ。
+    /// 前もって求めた変換と候補を捨てる。学習や設定が変わったときに呼ぶ。
     pub fn drop_candidates_ahead(&mut self) {
+        self.prepared = None;
         self.ahead = None;
     }
 
@@ -573,7 +568,11 @@ impl Input {
 
             Convert => {
                 self.settle();
-                self.segments = engine.convert(&self.reading(), &self.context)?;
+                let reading = self.reading();
+                self.segments = match self.prepared.take() {
+                    Some((of, segments)) if of == reading => segments,
+                    _ => engine.convert(&reading, &self.context)?,
+                };
                 self.state = State::Converting;
                 self.focus(0);
             }
@@ -895,9 +894,9 @@ impl Input {
         self.current = 0;
         self.selected = 0;
         self.word = false;
-        if let Some(reconversion) = self.reconversion.take() {
-            self.context = reconversion.context;
-        }
+        // 次の入力が、同じ場所の続きとは限らない
+        self.context.clear();
+        self.reconversion = None;
         self.state = State::Empty;
     }
 
@@ -959,6 +958,7 @@ impl Input {
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();
         self.letters.drain(..length_of(&done));
         self.context.push_str(&text);
+        self.prepared = None;
         self.link(engine, &done)?;
         self.remember(done);
         if let Some(reconversion) = &mut self.reconversion {
@@ -1082,9 +1082,9 @@ impl Input {
         self.segments = segments;
         self.candidates = candidates;
         self.state = State::Converting;
+        self.context = context;
         self.reconversion = Some(Reconversion {
             original: Some(text.clone()),
-            context: std::mem::replace(&mut self.context, context),
         });
         Ok(Some(Target {
             text,
@@ -1226,6 +1226,7 @@ impl Input {
                 let segment =
                     Segment::plain(&prediction.reading, prediction.surface.clone(), false);
                 engine.disable(&segment, &prediction.surface)?;
+                self.drop_candidates_ahead();
                 self.state = State::Typing;
                 self.refresh_predictions(engine)?;
             }
@@ -1234,6 +1235,7 @@ impl Input {
         let segment = &self.segments[self.current];
         // LLMも同じ語を選ぶと出どころはLLMになるので、出どころではなく記録の有無で決める
         if engine.disable(segment, &segment.surface)? {
+            self.prepared = None;
             self.ahead = None;
             // 無効にした語を除いて選び直す
             let before: String = self.segments[..self.current]
