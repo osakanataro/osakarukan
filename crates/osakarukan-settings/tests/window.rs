@@ -403,7 +403,10 @@ fn settings_can_be_changed_from_the_window() {
     .unwrap();
     screen.tune(&tuning, "調整ファイルを読み込みました");
     assert_eq!(status(&mut client).tuning, Some((1, 1)));
-    assert_eq!(screen.read(110), "使用中：語1件、打ち間違い1件");
+    // 読み込んだ知らせより少し後に変わる
+    wait("調整ファイルの件数が出ない", || {
+        (screen.read(110) == "使用中：語1件、打ち間違い1件").then_some(())
+    });
     screen.save("tuned.bmp");
     let wrong = data.path().join("wrong.txt");
     std::fs::write(&wrong, "きかい\t喜界\n").unwrap();
