@@ -8,7 +8,7 @@ param(
     [string]$Record = "$PSScriptRoot\release-certificate.txt",
     # 自動の試験用。省くと画面で尋ねる
     [string]$PasswordFile,
-    # 調整中の版に付ける識別符。`tune.1`なら、版は`0.0.3-tune.1`になる
+    # 調整中の版に付ける識別符。`tune.1`なら、版は`0.0.4-tune.1`になる
     [string]$Tag
 )
 $ErrorActionPreference = 'Stop'
