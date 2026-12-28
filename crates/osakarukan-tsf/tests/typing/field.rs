@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL};
+use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, HWND, POINT, RECT};
 use windows::Win32::System::Com::{CoTaskMemAlloc, IDataObject, IEnumGUID};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UNKNOWN};
 use windows::Win32::UI::TextServices::*;
@@ -49,6 +49,51 @@ pub fn release() {
         let flags = TF_ES_SYNC | TF_ES_READWRITE;
         // 終わった入力への書き換えは、失敗してよい
         let _ = unsafe { context.RequestEditSession(client, &session, flags) };
+    }
+}
+
+thread_local! {
+    static PLACE: Cell<Option<RECT>> = const {
+        Cell::new(Some(RECT {
+            left: 100,
+            top: 100,
+            right: 110,
+            bottom: 120,
+        }))
+    };
+}
+
+/// 文字の位置。`None`なら、文字の配置がまだ決まっていないと答える。
+pub fn place(place: Option<RECT>) {
+    PLACE.set(place);
+}
+
+#[implement(ITfContextView, Agile = false)]
+struct View;
+
+impl ITfContextView_Impl for View_Impl {
+    fn GetRangeFromPoint(&self, _: u32, _: *const POINT, _: u32) -> Result<ITfRange> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetTextExt(
+        &self,
+        _: u32,
+        _: Ref<ITfRange>,
+        place: *mut RECT,
+        is_clipped: *mut BOOL,
+    ) -> Result<()> {
+        let found = PLACE.get().ok_or(TS_E_NOLAYOUT)?;
+        unsafe {
+            *place = found;
+            *is_clipped = false.into();
+        }
+        Ok(())
+    }
+    fn GetScreenExt(&self) -> Result<RECT> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetWnd(&self) -> Result<HWND> {
+        Err(E_NOTIMPL.into())
     }
 }
 
@@ -137,7 +182,7 @@ impl ITfContext_Impl for Field_Impl {
         unsafe { self.0.real.GetEnd(cookie) }
     }
     fn GetActiveView(&self) -> Result<ITfContextView> {
-        unsafe { self.0.real.GetActiveView() }
+        Ok(View.into())
     }
     fn EnumViews(&self) -> Result<IEnumTfContextViews> {
         Err(E_NOTIMPL.into())

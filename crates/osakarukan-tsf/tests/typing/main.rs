@@ -555,6 +555,8 @@ fn types_into_an_application_without_registration() {
     assert_eq!(app.text(), chosen);
     println!("候補 {:?}", app.slowest.take());
 
+    waits_for_the_place_of_the_text(&app);
+
     // 設定画面での変更が、つながっているアプリにすぐ効く
     let set = |style: &str, learning| {
         let preferences = Preferences {
@@ -769,6 +771,54 @@ fn inside_a_sandbox() {
     unsafe { app.service.Deactivate().unwrap() };
     unsafe { app.manager.Deactivate().unwrap() };
     writeln!(log, "終わり").unwrap();
+}
+
+/// 文字の位置が後から分かるアプリで、候補を一瞬でも違う場所に出さない。
+fn waits_for_the_place_of_the_text(app: &App) {
+    const PLACE: RECT = RECT {
+        left: 200,
+        top: 150,
+        right: 210,
+        bottom: 170,
+    };
+    let corner = || {
+        let mut area = RECT::default();
+        unsafe { GetWindowRect(candidate_window()?, &mut area).unwrap() };
+        Some((area.left, area.top))
+    };
+    let wait = |limit| {
+        let started = Instant::now();
+        while corner().is_none() && started.elapsed() < Duration::from_millis(limit) {
+            pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        (corner(), started.elapsed())
+    };
+    let place = Some((PLACE.left, PLACE.bottom));
+
+    field::place(None);
+    app.type_keys("kanji");
+    assert!(app.key(SPACE) && app.key(SPACE));
+    assert_eq!(wait(100).0, None);
+    field::place(Some(PLACE));
+    let (found, time) = wait(2000);
+    println!("位置が分かってから候補まで {time:?}");
+    assert_eq!(found, place);
+    // 出ている間に次の候補を選んでも、消えたり動いたりしない
+    field::place(None);
+    assert!(app.key(SPACE));
+    assert_eq!(corner(), place);
+    while app.key(ESCAPE) {}
+    assert_eq!(corner(), None);
+
+    // 位置を知らせないアプリでも、候補は出る
+    app.type_keys("kanji");
+    assert!(app.key(SPACE) && app.key(SPACE));
+    let (found, time) = wait(3000);
+    println!("位置が分からないときの候補まで {time:?}");
+    assert!(found.is_some());
+    while app.key(ESCAPE) {}
+    field::place(Some(PLACE));
 }
 
 /// 続けて確定した語の組を覚え、画面キーボードで次の語を選べる。カーソルを動かしたら、つなげない。

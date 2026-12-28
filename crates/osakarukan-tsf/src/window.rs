@@ -15,9 +15,9 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DROPSHADOW, CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GetAncestor,
-    HWND_TOPMOST, IsWindow, MA_NOACTIVATE, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SetWindowPos, ShowWindow, UnregisterClassW, WM_MOUSEACTIVATE, WM_PAINT,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HWND_TOPMOST, IsWindow, IsWindowVisible, MA_NOACTIVATE, RegisterClassExW, SW_HIDE,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, UnregisterClassW, WM_MOUSEACTIVATE,
+    WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -67,12 +67,23 @@ thread_local! {
     static CONTENT: RefCell<Content> = RefCell::default();
 }
 
-/// 候補のウィンドウと、その持ち主（入力先のウィンドウ）。
-pub struct Window(Cell<HWND>, Cell<HWND>, Cell<u32>);
+/// 候補のウィンドウ、その持ち主（入力先のウィンドウ）、今の候補の番号、最後に出した文字の位置。
+pub struct Window(Cell<HWND>, Cell<HWND>, Cell<u32>, Cell<RECT>);
 
 impl Window {
     pub fn new() -> Self {
-        Self(Cell::default(), Cell::default(), Cell::default())
+        Self(
+            Cell::default(),
+            Cell::default(),
+            Cell::default(),
+            Cell::default(),
+        )
+    }
+
+    /// 今出ている候補の、文字の位置。出ていなければ`None`。
+    pub fn last_place(&self) -> Option<RECT> {
+        let is_shown = unsafe { IsWindowVisible(self.0.get()) }.as_bool();
+        is_shown.then(|| self.3.get())
     }
 
     /// 今の候補の番号。隠すか、新しい候補を出すと進む。
@@ -88,6 +99,7 @@ impl Window {
 
     /// `place`（文字の位置）の下に出す。
     pub fn show(&self, screen: &Screen, place: RECT) {
+        self.3.set(place);
         let anchor = POINT {
             x: place.left,
             y: place.bottom,

@@ -29,8 +29,11 @@ use crate::{Alive, attribute, guard, keys};
 
 /// 後で届く候補を確かめる間隔（ミリ秒）。Windowsのタイマーで最も短い。
 const LOOK_EVERY: u32 = 10;
-/// 文字の位置を調べ直す間隔（ミリ秒）。
-const PLACE_EVERY: u32 = 50;
+/// 文字の位置を調べ直す間隔（ミリ秒）と回数。
+const PLACE_EVERY: u32 = 30;
+const PLACE_TRIES: u32 = 33;
+/// 位置が分からないまま、これだけ調べ直したら（約0.3秒）、代わりの位置に候補を出す。
+const PLACE_WAITS: u32 = 10;
 /// 変換プロセスにつなぎ直す間隔（ミリ秒）と回数。
 const TRY_EVERY: u32 = 600;
 const TRIES: u32 = 20;
@@ -369,12 +372,21 @@ impl TextService_Impl {
         let number = window.renew();
         // まだ出していなければ`None`、文字の位置に出せたら`Some(true)`
         let is_placed = Rc::new(Cell::new(None));
-        let placed = is_placed.clone();
+        let has_waited = Rc::new(Cell::new(false));
+        let (placed, waited) = (is_placed.clone(), has_waited.clone());
         let show = move |place: Option<RECT>| {
             // 答えを待つ間に、確定したり、別の候補に替わったりしていることがある
-            if window.number() == number && (place.is_some() || placed.get().is_none()) {
+            if window.number() != number || (place.is_none() && placed.get().is_some()) {
+                return;
+            }
+            // 分からない間は、違う場所に一瞬出さないように待つ。すでに出ていれば、そこで中身だけを替える
+            let fallback = || {
+                let last = window.last_place();
+                last.or_else(|| waited.get().then(edit::pointer))
+            };
+            if let Some(found) = place.or_else(fallback) {
                 placed.set(Some(place.is_some()));
-                window.show(&shown.screen, place.unwrap_or_else(edit::pointer));
+                window.show(&shown.screen, found);
             }
         };
         let (client, composition) = (active.client, self.composition.clone());
@@ -383,14 +395,15 @@ impl TextService_Impl {
         let located = locate();
         if is_placed.get() != Some(true) {
             // 文字の配置がまだ決まっていないアプリでは、少し待って調べ直す
-            let left = Cell::new(TRIES);
+            let tried = Cell::new(0);
             self.late.start(PLACE_EVERY, move || {
                 if is_placed.get() == Some(true) {
                     return false;
                 }
-                left.set(left.get() - 1);
+                tried.set(tried.get() + 1);
+                has_waited.set(tried.get() >= PLACE_WAITS);
                 let _ = locate();
-                left.get() > 0
+                tried.get() < PLACE_TRIES
             });
         }
         located
