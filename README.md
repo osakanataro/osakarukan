@@ -159,7 +159,9 @@ android\gradlew.bat -p android :app:testDebugUnitTest
 
 ## 参考にしたもの
 
-WindowsのIMEの仕組み（TSF）につなぐ部分は、Microsoftの[`windows`クレート](https://github.com/microsoft/windows-rs)を使い、osakarukanのためにRustで新しく書いた。TSFの一般的な作法に沿っているが、サンプルやほかのIMEのソースを取得して手本にしたものではない。
+WindowsのIMEの仕組み（TSF）につなぐ部分は、Microsoftの[`windows`クレート](https://github.com/microsoft/windows-rs)を使い、osakarukanのためにRustで新しく書いた。TSFの一般的な作法に沿っているが、初めの開発では、サンプルやほかのIMEのソースを取得して手本にしていない。
+
+今後は、似た不具合やセキュリティ上の問題がないかを確かめるために、公開されているほかの実装のPR、issue、セキュリティ情報も参照する。
 
 次のものは、設計や動作の参考にした。
 
