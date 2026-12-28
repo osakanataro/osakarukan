@@ -87,6 +87,26 @@ pub enum Manage {
     Tune {
         text: String,
     },
+    /// 変換モデルのファイルを写して、使い始める。返事は`Report::State`。
+    AddModel {
+        name: String,
+        /// 絶対パス。
+        model: String,
+        /// モデルと組の`tokenizer.json`。なければ、モデルの隣のものか、同梱のものを使う。
+        #[serde(default)]
+        tokenizer: Option<String>,
+        /// 写さずに移す。
+        #[serde(default)]
+        moves: bool,
+    },
+    /// 変換に使うモデルを替える。`None`は同梱のモデル。返事は`Report::State`。
+    UseModel {
+        name: Option<String>,
+    },
+    /// 追加したモデルを消す。返事は`Report::State`。
+    RemoveModel {
+        name: String,
+    },
     /// 打ち直しの記録。`query`は打ったキーか直したキーの一部。
     Revisions {
         query: String,
@@ -154,6 +174,15 @@ pub struct Status {
     /// 使っている調整ファイルの、語と打ち間違いの件数。
     #[serde(default)]
     pub tuning: Option<(usize, usize)>,
+    /// 追加した変換モデルの名前。
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// 使っているモデル。同梱のものなら`None`。
+    #[serde(default)]
+    pub model: Option<String>,
+    /// 選んだモデルを読めず、同梱のモデルで代わりをしている。
+    #[serde(default)]
+    pub model_failed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

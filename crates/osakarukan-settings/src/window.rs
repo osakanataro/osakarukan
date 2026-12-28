@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
     CreateSolidBrush, DeleteDC, DeleteObject, GetDC, GetPixel, HBRUSH, HDC, HFONT, ReleaseDC,
-    SelectObject, SetBkMode, TRANSPARENT,
+    SelectObject, SetBkMode, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -67,6 +67,9 @@ const UNTUNE: u16 = 109;
 const TUNED: u16 = 110;
 const FOLLOWING: u16 = 111;
 const VERSION: u16 = 112;
+const MODEL: u16 = 113;
+const ADD_MODEL: u16 = 114;
+const REMOVE_MODEL: u16 = 115;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -95,6 +98,14 @@ fn version() -> String {
         Some(tag) if !tag.is_empty() => format!("バージョン {number}-{tag}"),
         _ => format!("バージョン {number}"),
     }
+}
+
+/// ファイルを選ぶ画面で扱うもの。
+enum Kind {
+    /// この名前で書き出す。
+    Records(String),
+    Tuning,
+    Model,
 }
 
 /// 部品と、拡大していないときの位置。
@@ -389,11 +400,18 @@ impl Window {
             "画面キーボードで、確定した後に次の語の候補を出す",
             (30, 312, 540, 24),
         )?;
-        label(
-            0,
-            "変更は、すぐにすべてのアプリに反映されます。",
-            (30, 350, 540, 20),
+        label(0, "変換モデル", (30, 350, 110, 20))?;
+        self.add(
+            instance,
+            Some(0),
+            MODEL,
+            w!("COMBOBOX"),
+            "",
+            style,
+            (145, 346, 220, 200),
         )?;
+        button(0, ADD_MODEL, "追加...", (375, 345, 104, 28))?;
+        button(0, REMOVE_MODEL, "削除...", (485, 345, 110, 28))?;
         button(0, TUNE, "調整ファイル...", (30, 384, 120, 28))?;
         button(0, UNTUNE, "外す", (158, 384, 70, 28))?;
         self.add(
@@ -703,13 +721,15 @@ impl Window {
                 self.say("学習データを読めないため、学習は止まっています。「学習」のすべて削除で直せます");
             } else if !status.words_work {
                 self.say("ユーザー辞書を読めません。user.tsvの内容を確認してください");
+            } else if status.model_failed {
+                self.say("選んだ変換モデルを読めないため、同梱のモデルを使っています");
             }
             *self.status.borrow_mut() = Some(status);
         }
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
         for id in [
-            STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD, FOLLOWING,
+            STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD, FOLLOWING, MODEL, ADD_MODEL,
         ] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
@@ -721,7 +741,24 @@ impl Window {
         let _ = unsafe { SetWindowTextW(self.control(TUNED), &HSTRING::from(tuned)) };
         let _ = unsafe { EnableWindow(self.control(TUNE), status.is_some()) };
         let _ = unsafe { EnableWindow(self.control(UNTUNE), tuning.is_some()) };
-        if let Some(Status { preferences, .. }) = status {
+        let is_added = status.as_ref().is_some_and(|status| status.model.is_some());
+        let _ = unsafe { EnableWindow(self.control(REMOVE_MODEL), is_added) };
+        if let Some(Status {
+            preferences,
+            models,
+            model,
+            ..
+        }) = status
+        {
+            let list = self.control(MODEL);
+            send(list, CB_RESETCONTENT, 0, 0);
+            for name in std::iter::once("同梱のモデル").chain(models.iter().map(String::as_str))
+            {
+                let name = wide(name);
+                send(list, CB_ADDSTRING, 0, name.as_ptr() as isize);
+            }
+            let current = models.iter().position(|name| Some(name) == model.as_ref());
+            send(list, CB_SETCURSEL, current.map_or(0, |at| at + 1), 0);
             let style = STYLES.iter().position(|(id, _)| *id == preferences.style);
             send(self.control(STYLE), CB_SETCURSEL, style.unwrap_or(0), 0);
             for (id, on) in [
@@ -756,6 +793,60 @@ impl Window {
             self.say("保存しました");
         }
         self.show_status(report);
+    }
+
+    /// 変換モデルについての依頼を送る。ファイルが大きいと、しばらく待つ。
+    fn change_model(&self, request: Manage, done: &str) {
+        self.say("変換モデルを読み込んでいます...");
+        let report = unsafe {
+            let _ = UpdateWindow(self.control(MESSAGE));
+            let cursor = SetCursor(LoadCursorW(None, IDC_WAIT).ok());
+            let report = self.ask(request);
+            SetCursor(Some(cursor));
+            report
+        };
+        if report.is_some() {
+            self.say(done);
+        }
+        self.show_status(report);
+    }
+
+    fn use_model(&self) {
+        let index = send(self.control(MODEL), CB_GETCURSEL, 0, 0);
+        let name = {
+            let status = self.status.borrow();
+            let models = status.as_ref().map(|status| &status.models);
+            let index = usize::try_from(index - 1).ok();
+            index.and_then(|index| models?.get(index).cloned())
+        };
+        self.change_model(Manage::UseModel { name }, "変換モデルを切り替えました");
+    }
+
+    fn add_model(&self) {
+        self.say("");
+        let Some(path) = self.choose_file(Kind::Model) else {
+            return;
+        };
+        let name = path.file_stem().unwrap_or_default();
+        let request = Manage::AddModel {
+            name: name.to_string_lossy().into_owned(),
+            model: path.to_string_lossy().into_owned(),
+            tokenizer: None,
+            moves: false,
+        };
+        self.change_model(request, "変換モデルを追加し、切り替えました");
+    }
+
+    fn remove_model(&self) {
+        let name = self.status.borrow().as_ref().and_then(|s| s.model.clone());
+        let Some(name) = name else { return };
+        let question = format!(
+            "変換モデル「{name}」を削除して、同梱のモデルに戻しますか？\n\
+             追加したときに選んだ、元のファイルは消えません。"
+        );
+        if self.confirm(&question) {
+            self.change_model(Manage::RemoveModel { name }, "変換モデルを削除しました");
+        }
     }
 
     fn load_learned(&self) {
@@ -924,6 +1015,9 @@ impl Window {
             (CLEAR, BN_CLICKED) => self.clear(),
             (TUNE, BN_CLICKED) => self.tune(),
             (UNTUNE, BN_CLICKED) => self.untune(),
+            (MODEL, CBN_SELCHANGE) => self.use_model(),
+            (ADD_MODEL, BN_CLICKED) => self.add_model(),
+            (REMOVE_MODEL, BN_CLICKED) => self.remove_model(),
             (LICENSES, BN_CLICKED) => {
                 if !crate::licenses::open() {
                     self.say("licenses.txtを開けません");
@@ -1003,7 +1097,7 @@ impl Window {
             .map_or(0, |time| time.as_secs());
         let day = date(now as i64).replace('/', "");
         let name = format!("osakarukan-records-windows-{day}.txt");
-        let Some(path) = self.choose_file(Some(name)) else {
+        let Some(path) = self.choose_file(Kind::Records(name)) else {
             return;
         };
         let mut lines = Vec::new();
@@ -1027,7 +1121,7 @@ impl Window {
     /// 調整ファイルを選んでもらい、変換プロセスに渡す。
     fn tune(&self) {
         self.say("");
-        let Some(path) = self.choose_file(None) else {
+        let Some(path) = self.choose_file(Kind::Tuning) else {
             return;
         };
         let is_small = std::fs::metadata(&path).is_ok_and(|file| file.len() <= MAX_TUNING);
@@ -1059,23 +1153,31 @@ impl Window {
         }
     }
 
-    /// 読み込むファイルを尋ねる。`name`があれば、その名前で書き出す先を尋ねる。やめたら`None`。
-    fn choose_file(&self, name: Option<String>) -> Option<PathBuf> {
-        let is_new = name.is_some();
+    /// 読み込むファイルか、書き出す先を尋ねる。やめたら`None`。
+    fn choose_file(&self, kind: Kind) -> Option<PathBuf> {
+        let is_new = matches!(kind, Kind::Records(_));
+        let (filter, extension) = match kind {
+            Kind::Model => (w!("変換モデル (*.gguf)\0*.gguf\0"), w!("gguf")),
+            _ => (w!("テキスト ファイル (*.txt)\0*.txt\0"), w!("txt")),
+        };
+        let name = match kind {
+            Kind::Records(name) => name,
+            _ => String::new(),
+        };
         let flags = if is_new {
             OFN_OVERWRITEPROMPT
         } else {
             OFN_FILEMUSTEXIST
         };
-        let mut path = wide(&name.unwrap_or_default());
+        let mut path = wide(&name);
         path.resize(1024, 0);
         let mut request = OPENFILENAMEW {
             lStructSize: size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.main,
-            lpstrFilter: w!("テキスト ファイル (*.txt)\0*.txt\0"),
+            lpstrFilter: filter,
             lpstrFile: PWSTR(path.as_mut_ptr()),
             nMaxFile: path.len() as u32,
-            lpstrDefExt: w!("txt"),
+            lpstrDefExt: extension,
             Flags: OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY | flags,
             ..Default::default()
         };

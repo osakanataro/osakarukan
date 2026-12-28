@@ -44,6 +44,8 @@ internal object Host {
 
     private fun open(context: Context): State {
         if (!Cpu.isSupported()) return State.UNSUPPORTED
+        // 追加の途中で終わったときの残り
+        Files.incoming(context).deleteRecursively()
         val user = File(context.noBackupFilesDir, "user").apply { mkdirs() }
         fun open(files: File) = Engine.open(
             File(files, Files.MODEL).path,

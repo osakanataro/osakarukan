@@ -17,7 +17,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL, TCM_GETITEMCOUNT, TCM_SETCURFOCUS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_DOWN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, VK_DOWN, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, w};
 
@@ -153,6 +153,16 @@ impl Screen {
         wait("読み込みが終わらない", || {
             (self.message() == message).then_some(())
         });
+    }
+
+    /// 変換モデルを追加する。
+    fn add_model(&self, path: &Path, is_done: impl Fn(&str) -> bool) {
+        unsafe { PostMessageW(Some(self.item(114)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
+        self.answer_file(path, None);
+        wait("モデルの追加が終わらない", || {
+            is_done(&self.message()).then_some(())
+        });
+        unsafe { SendMessageW(self.main, WM_NULL, None, None) };
     }
 
     /// ファイルを選ぶ画面に答える。
@@ -430,6 +440,40 @@ fn settings_can_be_changed_from_the_window() {
     screen.click_and_answer(109, true);
     assert_eq!(status(&mut client).tuning, None);
     assert!(!data.path().join("tuning.txt").exists());
+
+    // 変換モデル：追加、使えないファイル、切り替え、削除
+    assert_eq!(screen.send(113, CB_GETCOUNT, 0), 1);
+    assert!(!screen.is_enabled(115));
+    let model = data.path().join("another.gguf");
+    std::fs::copy(variable("OSAKARUKAN_MODEL"), &model).unwrap();
+    screen.add_model(&model, |message| message.ends_with("切り替えました"));
+    let now = status(&mut client);
+    assert_eq!(
+        (now.models, now.model),
+        (vec!["another".to_string()], Some("another".into()))
+    );
+    assert_eq!(screen.send(113, CB_GETCURSEL, 0), 1);
+    screen.save("model.bmp");
+    let wrong = data.path().join("wrong.gguf");
+    std::fs::write(&wrong, "text").unwrap();
+    screen.add_model(&wrong, |message| message.ends_with("ではありません"));
+    assert_eq!(status(&mut client).models.len(), 1);
+    screen.send(113, WM_KEYDOWN, VK_UP.0.into());
+    assert_eq!(status(&mut client).model, None);
+    assert!(!screen.is_enabled(115));
+    screen.send(113, WM_KEYDOWN, VK_DOWN.0.into());
+    assert_eq!(status(&mut client).model.as_deref(), Some("another"));
+    for key in "gakkou".chars().map(String::from).chain(["Space".into()]) {
+        client.request(&Request::Press(key), TIMEOUT).unwrap();
+    }
+    let reply = client.request(&Request::Press("Enter".into()), TIMEOUT);
+    assert_eq!(reply.unwrap().commit, "学校");
+    screen.click_and_answer(115, false);
+    assert_eq!(status(&mut client).models.len(), 1);
+    screen.click_and_answer(115, true);
+    let now = status(&mut client);
+    assert_eq!((now.models.len(), now.model), (0, None));
+    assert!(model.exists() && !data.path().join("models/another").exists());
 
     // 打ち直し：一覧と、種類ごとの回数
     screen.send(100, TCM_SETCURFOCUS, 3);

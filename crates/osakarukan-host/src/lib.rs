@@ -1,6 +1,7 @@
 //! キーと設定の依頼を、変換エンジンで処理する。WindowsとAndroidで共通に使う。
 
 mod manage;
+mod models;
 
 pub use manage::Store;
 

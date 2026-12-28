@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Store, answer};
@@ -21,10 +20,7 @@ pub struct Session {
 
 impl Session {
     pub fn open(model: &Path, dictionary: &Path, folder: PathBuf, threads: u32) -> Result<Self> {
-        let mut converter = Converter::load(model, Some(dictionary))?;
-        converter.set_threads(threads);
-        let mut engine = Engine::new(converter);
-        let store = Store::open(folder, &mut engine);
+        let (store, engine) = Store::open(model, dictionary, folder, threads)?;
         let inputs = HashMap::from([(INPUT, Input::new(store.style())?)]);
         Ok(Self {
             engine,

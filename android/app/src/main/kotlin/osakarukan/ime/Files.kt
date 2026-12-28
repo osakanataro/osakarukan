@@ -13,6 +13,12 @@ internal object Files {
     /** 写したファイルの大きさの記録。 */
     private const val SIZES = "sizes"
 
+    /** 追加するモデルを、変換エンジンに渡すまで置くフォルダー。 */
+    fun incoming(context: Context) = File(context.noBackupFilesDir, "incoming")
+
+    /** モデルを写すと空きが足りなくなるなら`false`。大きさが分からなければ、写してみる。 */
+    fun hasRoom(context: Context, size: Long) = context.noBackupFilesDir.usableSpace >= size + SPARE
+
     /** 写す間に、ほかのアプリが使う分も残しておく。 */
     private const val SPARE = 16L * 1024 * 1024
 

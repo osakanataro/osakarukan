@@ -1,6 +1,7 @@
 //! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
 
 use std::cell::RefCell;
+use std::path::Path;
 
 use anyhow::Result;
 use karukan_engine::RomajiConverter;
@@ -46,6 +47,13 @@ impl Engine {
             slips: Slips::default(),
             parts: RefCell::default(),
         }
+    }
+
+    /// 変換に使うモデルを替える。読めなければ、今のモデルを使い続ける。
+    pub fn set_model(&mut self, model: &Path, threads: u32) -> Result<()> {
+        self.converter.set_model(model, threads)?;
+        self.parts.borrow_mut().clear();
+        Ok(())
     }
 
     pub fn is_prediction_enabled(&self) -> bool {

@@ -108,6 +108,52 @@ class SettingsActivityTest {
     private fun report() = Protocol.answer(Engine.request(Protocol.STATE)!!).getOrThrow()
 
     @Test
+    fun modelsCanBeAddedSwitchedAndRemoved() {
+        assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        settle()
+        val files = shadowOf(activity.contentResolver)
+        fun models() = Protocol.models(report())
+        fun waitUntil(what: String, isDone: () -> Boolean) {
+            val end = System.currentTimeMillis() + 20_000
+            while (!isDone()) {
+                assertTrue(what, System.currentTimeMillis() < end)
+                Thread.sleep(50)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+        fun choose(name: String, bytes: ByteArray, answer: String) {
+            val source = Uri.parse("content://test/$name")
+            files.registerInputStream(source, bytes.inputStream())
+            ShadowToast.reset()
+            activity.press("変換モデルを追加する")
+            activity.answer(Intent.ACTION_OPEN_DOCUMENT, source)
+            waitUntil(answer) { ShadowToast.getTextOfLatestToast()?.contains(answer) == true }
+            waitUntil("操作できない") { activity.button("変換モデルを追加する").isEnabled }
+        }
+        val bytes = activity.assets.open(Files.MODEL).use { it.readBytes() }
+        choose("mine.gguf", bytes, "切り替えました")
+        assertEquals(Models(listOf("mine"), "mine", false), models())
+        assertEquals(0, Files.incoming(activity).listFiles().orEmpty().size)
+        // 使えないファイルでは、今のモデルを使い続ける
+        choose("wrong.gguf", "text".toByteArray(), "ではありません")
+        choose("wrong.txt", "text".toByteArray(), "1つ選んで")
+        assertEquals(Models(listOf("mine"), "mine", false), models())
+
+        activity.press("変換モデルを切り替える")
+        val list = ShadowAlertDialog.getLatestAlertDialog().listView
+        list.performItemClick(null, 0, 0)
+        waitUntil("切り替わらない") { activity.button("変換モデルを切り替える").isEnabled && models().current == null }
+        assertTrue(!activity.button("使っている変換モデル").isEnabled)
+        activity.press("変換モデルを切り替える")
+        ShadowAlertDialog.getLatestAlertDialog().listView.performItemClick(null, 1, 1)
+        waitUntil("切り替わらない") { activity.button("使っている変換モデル").isEnabled }
+        activity.press("使っている変換モデル")
+        confirm()
+        waitUntil("消えない") { models().names.isEmpty() }
+    }
+
+    @Test
     fun recordsAreWrittenAndTuningIsRead() {
         assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)
         val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()

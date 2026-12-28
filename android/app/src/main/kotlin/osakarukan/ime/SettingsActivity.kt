@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.View
 import android.view.inputmethod.InputMethodManager
@@ -20,10 +21,12 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.concurrent.thread
 import org.json.JSONObject
 
 /** 使い始めるための案内と、基本の設定。 */
@@ -40,6 +43,11 @@ class SettingsActivity : Activity() {
     private lateinit var tune: Button
     private lateinit var untune: Button
     private lateinit var tuned: TextView
+    private lateinit var model: TextView
+    private lateinit var addModel: Button
+    private lateinit var useModel: Button
+    private lateinit var removeModel: Button
+    private var models = Models(emptyList(), null, false)
 
     /**
      * 画面に設定を写している間は、変更とみなさない。
@@ -113,6 +121,21 @@ class SettingsActivity : Activity() {
                 useTuning("", "調整ファイルを外しました")
             }
         }
+        note("\n変換モデルは、漢字に変換するためのデータです。jinenのモデル（.gguf）を追加して、切り替えられます。大きいモデルは、変換が遅くなります。")
+        model = note("")
+        useModel = button("変換モデルを切り替える...", ::chooseModel)
+        addModel = button("変換モデルを追加する...") {
+            val open = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+            // 組のtokenizer.jsonも、一緒に選べるようにする
+            choose(open.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), MODEL)
+        }
+        removeModel = button("使っている変換モデルを削除する...") {
+            models.current?.let { name ->
+                ask("変換モデル「$name」を削除して、同梱のモデルに戻しますか？", "削除") {
+                    changeModel(Protocol.removeModel(name), "変換モデルを削除しました")
+                }
+            }
+        }
         button("ライセンス") { startActivity(Intent(this, LicensesActivity::class.java)) }
 
         styles.setOnCheckedChangeListener { _, _ -> change() }
@@ -154,9 +177,9 @@ class SettingsActivity : Activity() {
 
     private fun enable(isEnabled: Boolean) {
         val controls = List(styles.childCount, styles::getChildAt) +
-            listOf(prediction, correction, learning, marks, following, clear, export, tune)
+            listOf(prediction, correction, learning, marks, following, clear, export, tune, addModel)
         controls.forEach { it.isEnabled = isEnabled }
-        if (!isEnabled) untune.isEnabled = false
+        if (!isEnabled) listOf(untune, useModel, removeModel).forEach { it.isEnabled = false }
     }
 
     private fun fill(preferences: Preferences) {
@@ -183,8 +206,16 @@ class SettingsActivity : Activity() {
             untune.isEnabled = tuning != null
             tuned.text = tuning?.let { (words, slips) -> "使用中：語${words}件、打ち間違い${slips}件" }
                 ?: "調整ファイルは使っていません"
+            models = Protocol.models(report)
+            model.text = "使用中：${models.current ?: BUNDLED}"
+            useModel.isEnabled = models.names.isNotEmpty()
+            removeModel.isEnabled = models.current != null
             val works = report.getJSONObject("State").getBoolean("learning_works")
-            message.text = if (works) "使えます" else "学習データを読めないため、学習は止まっています"
+            message.text = when {
+                !works -> "学習データを読めないため、学習は止まっています"
+                models.hasFailed -> "選んだ変換モデルを読めないため、同梱のモデルを使っています"
+                else -> "使えます"
+            }
         }
     }
 
@@ -245,7 +276,12 @@ class SettingsActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        val file = data?.data?.takeIf { result == RESULT_OK } ?: return
+        if (data == null || result != RESULT_OK) return
+        if (code == MODEL) {
+            val several = data.clipData?.let { clip -> List(clip.itemCount) { clip.getItemAt(it).uri } }
+            return addModel(several ?: listOfNotNull(data.data))
+        }
+        val file = data.data ?: return
         if (code == EXPORT) write(file) else read(file)
     }
 
@@ -288,6 +324,90 @@ class SettingsActivity : Activity() {
         return bytes.copyOf(size)
     }
 
+    private fun chooseModel() {
+        val names = listOf(null) + models.names
+        AlertDialog.Builder(this)
+            .setTitle("変換モデル")
+            .setSingleChoiceItems(
+                names.map { it ?: BUNDLED }.toTypedArray(),
+                names.indexOf(models.current),
+            ) { dialog, index ->
+                dialog.dismiss()
+                changeModel(Protocol.useModel(names[index]), "変換モデルを切り替えました")
+            }
+            .setNegativeButton("やめる", null)
+            .show()
+    }
+
+    /** 変換モデルについての依頼を送る。大きいモデルは、読み込みに時間がかかる。 */
+    private fun changeModel(request: String, done: String) {
+        enable(false)
+        message.text = "変換モデルを読み込んでいます"
+        Host.manage(request) { result ->
+            show(result)
+            enableAgain(result.isFailure)
+            if (result.isSuccess) say(done)
+        }
+    }
+
+    /** 失敗したときに、前の状態で操作できるように戻す。 */
+    private fun enableAgain(isFailure: Boolean) {
+        if (!isFailure || saved == null) return
+        Host.manage(Protocol.STATE) { result ->
+            val reason = message.text
+            show(result)
+            message.text = reason
+        }
+    }
+
+    /** 選んだファイルの名前と大きさ。分からなければ、大きさは0。 */
+    private fun describe(file: Uri): Pair<String, Long> {
+        val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        val found = runCatching {
+            contentResolver.query(file, columns, null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) to it.getLong(1) else null
+            }
+        }.getOrNull()
+        return found ?: (file.lastPathSegment.orEmpty().substringAfterLast('/') to 0L)
+    }
+
+    /** 変換エンジンはファイルを直接読むので、アプリ専用の領域に写してから渡す。 */
+    private fun addModel(files: List<Uri>) {
+        val named = files.map { it to describe(it) }
+        fun find(end: String) = named.filter { (_, about) -> about.first.endsWith(end, ignoreCase = true) }
+        val (source, about) = find(".gguf").singleOrNull()
+            ?: return say("変換モデル（.gguf）のファイルを1つ選んでください")
+        val tokenizer = find(".json").firstOrNull()?.first
+        val context = applicationContext
+        if (!Files.hasRoom(context, about.second)) return say("空き容量が足りません")
+        enable(false)
+        message.text = "変換モデルを写しています"
+        thread {
+            val folder = Files.incoming(context)
+            fun copy(from: Uri, name: String): String {
+                val to = File(folder, name)
+                contentResolver.openInputStream(from)!!.use { input ->
+                    to.outputStream().use { input.copyTo(it) }
+                }
+                return to.path
+            }
+            val request = runCatching {
+                folder.deleteRecursively()
+                folder.mkdirs()
+                val name = about.first.dropLast(".gguf".length)
+                Protocol.addModel(name, copy(source, "model"), tokenizer?.let { copy(it, "tokenizer") })
+            }
+            runOnUiThread {
+                request.onFailure {
+                    folder.deleteRecursively()
+                    say("変換モデルのファイルを写せません")
+                    enableAgain(true)
+                }
+                request.onSuccess { changeModel(it, "変換モデルを追加し、切り替えました") }
+            }
+        }
+    }
+
     private fun useTuning(text: String, done: String) {
         Host.manage(Protocol.tune(text)) { result ->
             show(result)
@@ -298,6 +418,8 @@ class SettingsActivity : Activity() {
     internal companion object {
         const val EXPORT = 1
         const val TUNE = 2
+        const val MODEL = 3
+        private const val BUNDLED = "同梱のモデル"
 
         /** 読み込む調整ファイルの大きさの上限。変換エンジンでも確かめる。 */
         private const val MAX_TUNING = 400_000

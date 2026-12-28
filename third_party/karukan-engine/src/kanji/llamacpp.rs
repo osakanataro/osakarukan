@@ -18,7 +18,7 @@ use llama_cpp_2::token::LlamaToken;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 /// Global llama.cpp backend (can only be initialized once)
@@ -219,7 +219,10 @@ pub struct LlamaCppModel {
 }
 
 /// Loaded models by their (model, tokenizer) paths.
-type ModelCache = HashMap<(String, String), Arc<LoadedModel>>;
+///
+/// Weak, so that switching to another model frees the previous one (and
+/// closes its file, which Windows will not delete while it is mapped).
+type ModelCache = HashMap<(String, String), Weak<LoadedModel>>;
 
 /// Process-global cache of loaded GGUF models, keyed by their
 /// (model, tokenizer) paths.
@@ -262,19 +265,22 @@ impl LlamaCppModel {
 
         // Cache hit: reuse what is already loaded.
         let cache = MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(shared) = cache.lock().unwrap().get(&cache_key).cloned() {
+        if let Some(shared) = cache.lock().unwrap().get(&cache_key).and_then(Weak::upgrade) {
             return Ok(Self::wrap(shared, n_ctx));
         }
 
         let loaded = Arc::new(Self::load(path, tokenizer_json)?);
         // Two engines can be loading the same model at once. Whichever gets
         // here first is the copy everyone shares; the other is dropped.
-        let shared = cache
-            .lock()
-            .unwrap()
-            .entry(cache_key)
-            .or_insert(loaded)
-            .clone();
+        let mut cache = cache.lock().unwrap();
+        cache.retain(|_, model| model.strong_count() > 0);
+        let shared = match cache.get(&cache_key).and_then(Weak::upgrade) {
+            Some(first) => first,
+            None => {
+                cache.insert(cache_key, Arc::downgrade(&loaded));
+                loaded
+            }
+        };
         Ok(Self::wrap(shared, n_ctx))
     }
 

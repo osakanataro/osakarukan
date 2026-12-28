@@ -6,7 +6,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Store, answer, screen};
@@ -55,12 +54,6 @@ impl Options {
         }
         Ok(options)
     }
-
-    fn engine(&self) -> Result<Engine> {
-        let mut converter = Converter::load(&self.model, Some(&self.dictionary))?;
-        converter.set_threads(self.threads);
-        Ok(Engine::new(converter))
-    }
 }
 
 /// 接続ごとの受信から、変換を行うスレッドへの連絡。
@@ -84,8 +77,12 @@ pub fn run() -> Result<()> {
     if let Ok(listener) = Listener::new(For::Sandboxed) {
         serve(listener, &events);
     }
-    let mut engine = options.engine()?;
-    let mut store = Store::open(options.data, &mut engine);
+    let (mut store, mut engine) = Store::open(
+        &options.model,
+        &options.dictionary,
+        options.data,
+        options.threads,
+    )?;
     convert(&mut engine, &mut store, &received)
 }
 

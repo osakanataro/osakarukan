@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use osakarukan_core::engine::Engine;
@@ -20,6 +20,8 @@ use osakarukan_ipc::{
     Answer, Learned, Manage, Page, Preferences, Report, Revision, Revisions, Status, Word,
 };
 
+use crate::models::Models;
+
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
 
@@ -31,6 +33,7 @@ pub struct Store {
     folder: PathBuf,
     settings: Settings,
     tuning: Option<Tuning>,
+    models: Models,
     /// 書き出している途中の行。何回かに分けて送る間に確定しても、ずれないように取っておく。
     export: Vec<String>,
     /// 読めなかったファイルを、手が空いたときに開き直す残りの回数。
@@ -38,10 +41,17 @@ pub struct Store {
 }
 
 impl Store {
-    /// 保存してある設定と、学習とユーザー辞書を、エンジンに読み込む。
+    /// 変換エンジンを始め、保存してある設定と、学習とユーザー辞書を読み込む。
     ///
-    /// 学習やユーザー辞書を読めなくても、変換はできるようにする。ファイルには触れない。
-    pub fn open(folder: PathBuf, engine: &mut Engine) -> Self {
+    /// `model`は同梱のモデル。学習やユーザー辞書を読めなくても、変換はできるようにする。ファイルには触れない。
+    pub fn open(
+        model: &Path,
+        dictionary: &Path,
+        folder: PathBuf,
+        threads: u32,
+    ) -> Result<(Self, Engine)> {
+        let (models, converter) = Models::open(model, dictionary, &folder, threads)?;
+        let mut engine = Engine::new(converter);
         let settings = Settings::load(&folder.join("settings.txt"));
         let text = std::fs::read_to_string(folder.join(TUNING)).ok();
         let tuning = text.and_then(|text| Tuning::parse(&text).ok());
@@ -49,11 +59,12 @@ impl Store {
             folder,
             settings,
             tuning,
+            models,
             export: Vec::new(),
             retries: 30,
         };
-        store.read(engine);
-        store
+        store.read(&mut engine);
+        Ok((store, engine))
     }
 
     /// まだ読めていない学習とユーザー辞書を読む。
@@ -219,6 +230,25 @@ impl Store {
                 self.apply(engine);
                 Report::State(self.status(engine))
             }
+            Manage::AddModel {
+                name,
+                model,
+                tokenizer,
+                moves,
+            } => {
+                let tokenizer = tokenizer.as_deref().map(Path::new);
+                self.models
+                    .add(engine, &name, Path::new(&model), tokenizer, moves)?;
+                Report::State(self.status(engine))
+            }
+            Manage::UseModel { name } => {
+                self.models.select(engine, name.as_deref())?;
+                Report::State(self.status(engine))
+            }
+            Manage::RemoveModel { name } => {
+                self.models.remove(engine, &name)?;
+                Report::State(self.status(engine))
+            }
             Manage::Export { skip } => {
                 let learning = engine.learning.as_ref().context(NO_LEARNING)?;
                 if skip == 0 || self.export.is_empty() {
@@ -271,6 +301,9 @@ impl Store {
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),
             tuning: self.tuning.as_ref().map(|t| (t.words.len(), t.slips.len())),
+            models: self.models.list(),
+            model: self.models.current().map(String::from),
+            model_failed: self.models.has_failed(),
         }
     }
 }

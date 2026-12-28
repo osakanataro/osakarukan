@@ -10,6 +10,8 @@ use osakarukan_ipc::{Answer, Manage};
 
 /// 変換プロセスは、始まってからモデルを読み終えるまで返事をしない。
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// 変換モデルのファイルを写し、読み込んで確かめるまで待つ時間。
+const MODEL_TIMEOUT: Duration = Duration::from_secs(120);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Default)]
@@ -19,6 +21,12 @@ impl Link {
     /// 依頼を送る。動いていなければ始める。エラーは画面に出せる文。
     pub fn ask(&self, request: Manage) -> Answer {
         let mut link = self.0.borrow_mut();
+        let timeout = match request {
+            Manage::AddModel { .. } | Manage::UseModel { .. } | Manage::RemoveModel { .. } => {
+                MODEL_TIMEOUT
+            }
+            _ => TIMEOUT,
+        };
         // 変換プロセスが入れ替わっていたら、1回だけつなぎ直す。
         // 前の依頼が届いていても、同じ依頼を2回行ってデータが変わることはない
         for _ in 0..2 {
@@ -26,7 +34,7 @@ impl Link {
                 *link = Some(connect()?);
             }
             if let Some(client) = link.as_mut() {
-                match client.manage(request.clone(), TIMEOUT) {
+                match client.manage(request.clone(), timeout) {
                     Ok(answer) => return answer,
                     Err(_) => *link = None,
                 }

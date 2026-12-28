@@ -71,17 +71,22 @@ pub struct Converter {
 impl Converter {
     /// PC内のモデルを読み込む。`tokenizer.json`が同じフォルダーに必要。
     pub fn load(model: &Path, dict: Option<&Path>) -> Result<Self> {
-        let source = ModelSource::Path(model.to_path_buf());
-        let model =
-            KanaKanjiConverter::from_source(&source, "local").context("モデルを読み込めません")?;
+        let model = open_model(model)?;
         let dict = dict
             .map(|path| Dictionary::open(path).context("辞書を読み込めません"))
             .transpose()?;
         Ok(Self {
-            model: Box::new(model),
+            model,
             dict,
             beam: DEFAULT_BEAM,
         })
+    }
+
+    /// 辞書はそのままで、モデルだけを替える。読めなければ、今のモデルを使い続ける。
+    pub(crate) fn set_model(&mut self, model: &Path, threads: u32) -> Result<()> {
+        self.model = open_model(model)?;
+        self.set_threads(threads);
+        Ok(())
     }
 
     pub fn set_beam(&mut self, beam: usize) {
@@ -134,6 +139,13 @@ impl Converter {
     pub(crate) fn system_dictionary(&self) -> Option<&Dictionary> {
         self.dict.as_ref()
     }
+}
+
+fn open_model(path: &Path) -> Result<Box<dyn Llm>> {
+    let source = ModelSource::Path(path.to_path_buf());
+    let model =
+        KanaKanjiConverter::from_source(&source, "local").context("モデルを読み込めません")?;
+    Ok(Box::new(model))
 }
 
 /// LLMに一度に渡す読みの長さ。これより長いと、途中や終わりが抜けやすい。

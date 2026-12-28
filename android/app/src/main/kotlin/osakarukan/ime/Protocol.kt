@@ -51,6 +51,14 @@ internal data class Preferences(
     val following: Boolean = false,
 )
 
+/** 追加した変換モデルの名前と、使っているもの。同梱のモデルなら`null`。 */
+internal data class Models(
+    val names: List<String>,
+    val current: String?,
+    /** 選んだモデルを読めず、同梱のモデルで代わりをしている。 */
+    val hasFailed: Boolean,
+)
+
 /** 一覧の先頭。[total]は、届かなかった分も含む件数。 */
 data class Page<T>(val total: Int, val items: List<T>)
 
@@ -151,6 +159,31 @@ internal object Protocol {
     /** 使っている調整ファイルの、語と打ち間違いの件数。 */
     fun tuning(report: JSONObject): Pair<Int, Int>? =
         report.getJSONObject("State").optJSONArray("tuning")?.let { it.getInt(0) to it.getInt(1) }
+
+    /** [model]を移して、使い始める。[tokenizer]は、一緒に選んだときだけ。 */
+    fun addModel(name: String, model: String, tokenizer: String?): String = manage(
+        "AddModel",
+        JSONObject()
+            .put("name", name)
+            .put("model", model)
+            .put("tokenizer", tokenizer ?: JSONObject.NULL)
+            .put("moves", true),
+    )
+
+    /** 使う変換モデルを替える。`null`は同梱のモデル。 */
+    fun useModel(name: String?): String =
+        manage("UseModel", JSONObject().put("name", name ?: JSONObject.NULL))
+
+    fun removeModel(name: String): String = manage("RemoveModel", JSONObject().put("name", name))
+
+    fun models(report: JSONObject): Models = report.getJSONObject("State").let { state ->
+        val names = state.getJSONArray("models")
+        Models(
+            List(names.length(), names::getString),
+            if (state.isNull("model")) null else state.getString("model"),
+            state.getBoolean("model_failed"),
+        )
+    }
 
     fun set(preferences: Preferences): String {
         val values = JSONObject()

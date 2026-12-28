@@ -158,7 +158,7 @@ begin
     StopServer;
     Data := ExpandConstant('{localappdata}\osakarukan');
     if IsSignedInUser and DirExists(Data) then
-      if SuppressibleMsgBox('学習データ、ユーザー辞書、設定も消しますか？消すと元に戻せません。' + #13#10#13#10 + Data,
+      if SuppressibleMsgBox('学習データ、ユーザー辞書、設定、追加した変換モデルも消しますか？消すと元に戻せません。' + #13#10#13#10 + Data,
           mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
         if not DelTree(Data, True, True, True) then
           SuppressibleMsgBox('消せないファイルがありました。サインインし直してから、次のフォルダーを消してください。' + #13#10#13#10 + Data,
