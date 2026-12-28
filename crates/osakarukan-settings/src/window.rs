@@ -36,6 +36,7 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, PWSTR, Result, w};
 
@@ -70,6 +71,12 @@ const VERSION: u16 = 112;
 const MODEL: u16 = 113;
 const ADD_MODEL: u16 = 114;
 const REMOVE_MODEL: u16 = 115;
+const GET_MODEL: u16 = 116;
+
+/// 追加できる、大きいモデルのファイル。
+const SMALL: PCWSTR = w!(
+    "https://huggingface.co/togatogah/jinen-v2-small.gguf/resolve/main/jinen-v2-small-Q5_K_M.gguf"
+);
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -378,29 +385,29 @@ impl Window {
         label(
             0,
             "オフの間は、記録も利用もしません。今までの記録は残り、オンに戻すとまた使えます。",
-            (49, 187, 530, 36),
+            (49, 186, 530, 20),
         )?;
         check(
             MARKS,
             "候補のうち、学習した語に印を付ける",
-            (30, 222, 540, 24),
+            (30, 211, 540, 24),
         )?;
         check(
             KEYBOARD,
             "タッチしたときに画面キーボードを出す",
-            (30, 250, 540, 24),
+            (30, 238, 540, 24),
         )?;
         label(
             0,
             "Windowsのタッチ キーボードも出るときは、Windowsの設定で出ないようにしてください。",
-            (49, 275, 530, 36),
+            (49, 262, 530, 20),
         )?;
         check(
             FOLLOWING,
             "画面キーボードで、確定した後に次の語の候補を出す",
-            (30, 312, 540, 24),
+            (30, 287, 540, 24),
         )?;
-        label(0, "変換モデル", (30, 350, 110, 20))?;
+        label(0, "変換モデル", (30, 322, 110, 20))?;
         self.add(
             instance,
             Some(0),
@@ -408,10 +415,12 @@ impl Window {
             w!("COMBOBOX"),
             "",
             style,
-            (145, 346, 220, 200),
+            (145, 318, 220, 200),
         )?;
-        button(0, ADD_MODEL, "追加...", (375, 345, 104, 28))?;
-        button(0, REMOVE_MODEL, "削除...", (485, 345, 110, 28))?;
+        button(0, ADD_MODEL, "追加...", (375, 317, 104, 28))?;
+        button(0, REMOVE_MODEL, "削除...", (485, 317, 110, 28))?;
+        let get = "smallモデルをダウンロード...";
+        button(0, GET_MODEL, get, (145, 350, 220, 28))?;
         button(0, TUNE, "調整ファイル...", (30, 384, 120, 28))?;
         button(0, UNTUNE, "外す", (158, 384, 70, 28))?;
         self.add(
@@ -856,6 +865,33 @@ impl Window {
         }
     }
 
+    /// ダウンロードはブラウザーに任せる。osakarukanは通信しない。
+    fn get_model(&self) {
+        self.say("");
+        let url = unsafe { SMALL.to_string() }.unwrap_or_default();
+        let question = format!(
+            "変換モデル「jinen-v2-small」（約81MB）を、ブラウザーでダウンロードしますか？\n\
+             同梱のモデルより大きく、変換は遅くなります。\n\n{url}\n\n\
+             ダウンロードしたファイルを「追加...」で選ぶと、使えます。"
+        );
+        if self.confirm(&question) {
+            let opened = unsafe {
+                ShellExecuteW(
+                    Some(self.main),
+                    w!("open"),
+                    SMALL,
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                )
+            };
+            // 32以下は失敗
+            if opened.0 as usize <= 32 {
+                self.say("ブラウザーを開けませんでした");
+            }
+        }
+    }
+
     fn load_learned(&self) {
         let query = self.text(SEARCH);
         let page = match self.ask(Manage::Learned { query }) {
@@ -1025,6 +1061,7 @@ impl Window {
             (MODEL, CBN_SELCHANGE) => self.use_model(),
             (ADD_MODEL, BN_CLICKED) => self.add_model(),
             (REMOVE_MODEL, BN_CLICKED) => self.remove_model(),
+            (GET_MODEL, BN_CLICKED) => self.get_model(),
             (LICENSES, BN_CLICKED) => {
                 if !crate::licenses::open() {
                     self.say("licenses.txtを開けません");

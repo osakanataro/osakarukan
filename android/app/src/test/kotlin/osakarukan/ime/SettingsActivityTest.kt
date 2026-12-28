@@ -153,6 +153,19 @@ class SettingsActivityTest {
         waitUntil("消えない") { models().names.isEmpty() }
     }
 
+    /** URLを見せて、「開く」を押したときだけブラウザーに渡す。 */
+    @Test
+    fun theSmallModelIsDownloadedByTheBrowser() {
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        settle()
+        activity.press("smallモデルをダウンロードする")
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+        confirm()
+        val request = shadowOf(activity).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, request.action)
+        assertTrue(request.dataString!!.endsWith("/jinen-v2-small-Q5_K_M.gguf"))
+    }
+
     @Test
     fun recordsAreWrittenAndTuningIsRead() {
         assumeTrue("PC用の変換エンジンが必要", System.getenv("OSAKARUKAN_BUILD") != null)

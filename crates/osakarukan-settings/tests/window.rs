@@ -455,6 +455,8 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(screen.send(113, CB_GETCOUNT, 0), 1);
     assert_eq!(screen.chosen(113), "jinen-v2-xsmall-Q5_K_M（同梱）");
     assert!(!screen.is_enabled(115));
+    // 「はい」ではブラウザーが開くので、断るほうだけを試す
+    screen.click_and_answer(116, false);
     let model = data.path().join("another.gguf");
     std::fs::copy(variable("OSAKARUKAN_MODEL"), &model).unwrap();
     screen.add_model(&model, |message| message.ends_with("切り替えました"));

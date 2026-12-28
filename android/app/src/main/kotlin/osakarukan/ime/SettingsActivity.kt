@@ -130,6 +130,17 @@ class SettingsActivity : Activity() {
             // 組のtokenizer.jsonも、一緒に選べるようにする
             choose(open.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), MODEL)
         }
+        button("smallモデルをダウンロードする...") {
+            ask(
+                "変換モデル「jinen-v2-small」（約81MB）を、ブラウザーでダウンロードしますか？ 同梱のモデルより大きく、変換は遅くなります。\n\n" +
+                    "$SMALL\n\nダウンロードしたファイルを「変換モデルを追加する...」で選ぶと、使えます。",
+                "開く",
+            ) {
+                // ダウンロードはブラウザーに任せる。osakarukanは通信しない
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SMALL))) }
+                    .onFailure { say("ブラウザーを開けませんでした") }
+            }
+        }
         removeModel = button("使っている変換モデルを削除する...") {
             models.current?.let { name ->
                 ask("変換モデル「$name」を削除して、${bundled}に戻しますか？", "削除") {
@@ -420,6 +431,10 @@ class SettingsActivity : Activity() {
         const val EXPORT = 1
         const val TUNE = 2
         const val MODEL = 3
+
+        /** 追加できる、大きいモデルのファイル。 */
+        const val SMALL =
+            "https://huggingface.co/togatogah/jinen-v2-small.gguf/resolve/main/jinen-v2-small-Q5_K_M.gguf"
 
         /** 読み込む調整ファイルの大きさの上限。変換エンジンでも確かめる。 */
         private const val MAX_TUNING = 400_000
