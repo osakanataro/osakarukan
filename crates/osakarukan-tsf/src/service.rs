@@ -24,6 +24,7 @@ use crate::connection::{Connection, Later};
 use crate::edit::{self, Composition, Field, Marks, Turn};
 use crate::late::Late;
 use crate::local::Local;
+use crate::offer::Offer;
 use crate::window::Window;
 use crate::{Alive, attribute, guard, keys};
 
@@ -83,6 +84,8 @@ pub struct State {
     composition: Composition,
     turn: Rc<Turn>,
     window: Rc<Window>,
+    /// アプリに渡している候補。
+    offer: Offer,
     late: Late,
     /// 変換プロセスにつながらないときの、つなぎ直し。
     again: Late,
@@ -96,12 +99,14 @@ pub struct State {
 
 impl TextService {
     pub fn new() -> Self {
+        let window = Rc::new(Window::new());
         Self(Local::new(State {
             active: RefCell::default(),
             connection: RefCell::default(),
             composition: Composition::default(),
             turn: Rc::default(),
-            window: Rc::new(Window::new()),
+            offer: Offer::new(window.clone()),
+            window,
             late: Late::default(),
             again: Late::default(),
             on: Cell::new(false),
@@ -115,6 +120,12 @@ impl TextService {
 impl State {
     fn active(&self) -> Result<Active> {
         self.active.borrow().clone().ok_or(E_UNEXPECTED.into())
+    }
+
+    /// 候補をしまう。
+    fn hide(&self) {
+        self.window.hide();
+        self.offer.end();
     }
 
     fn ask(&self, request: &Request) -> Option<Reply> {
@@ -192,7 +203,7 @@ impl State {
     /// 未確定の文字を、見えているまま確定する。変換プロセスも持っていなければ`false`。
     fn end_composition(&self) -> bool {
         self.late.stop();
-        self.window.hide();
+        self.hide();
         let was_waiting = self.turn.end();
         let composition = self.composition.borrow_mut().take();
         let (Some(composition), Ok(active)) = (composition, self.active()) else {
@@ -313,7 +324,7 @@ impl TextService_Impl {
         }
         if !matches!(shown, Ok(true)) && self.composition.borrow().is_none() {
             // アプリに出せなかった文字を、変換プロセスだけが持ち続けないようにする
-            self.window.hide();
+            self.hide();
             self.ask(&Request::Discard);
             return shown.map(drop);
         }
@@ -365,11 +376,20 @@ impl TextService_Impl {
         reply: &Rc<Reply>,
     ) -> Result<()> {
         if reply.screen.candidates.is_empty() {
-            self.window.hide();
+            self.hide();
             return Ok(());
         }
         let (window, shown) = (self.window.clone(), reply.clone());
         let number = window.renew();
+        let is_own = self.offer.give(&active.manager, context, &reply.screen);
+        if window.number() != number {
+            // 渡している間に、アプリが入力を終えた
+            self.offer.end();
+            return Ok(());
+        }
+        if !is_own {
+            return Ok(());
+        }
         // まだ出していなければ`None`、文字の位置に出せたら`Some(true)`
         let is_placed = Rc::new(Cell::new(None));
         let has_waited = Rc::new(Cell::new(false));
@@ -417,7 +437,7 @@ impl TextService_Impl {
             Later::Ready(reply) if self.composition.borrow().is_some() => {
                 let _ = self.show_candidates(context, active, &Rc::new(reply));
             }
-            _ => self.window.hide(),
+            _ => self.hide(),
         }
         false
     }
@@ -517,7 +537,7 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                     .ok()
             } else {
                 self.late.stop();
-                self.window.hide();
+                self.hide();
                 None
             };
             self.tell_focus(document.as_ref());
@@ -561,7 +581,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             if is_current {
                 self.composition.take();
                 self.late.stop();
-                self.window.hide();
+                self.hide();
                 self.turn.end();
                 self.ask(&Request::Discard);
             }

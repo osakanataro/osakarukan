@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::HKL;
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
-    ITfCategoryMgr, ITfInputProcessorProfileMgr,
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED, ITfCategoryMgr, ITfInputProcessorProfileMgr,
 };
 use windows::core::{GUID, HSTRING, PCWSTR, Result, w};
 
@@ -19,11 +19,13 @@ use crate::{CLSID, PROFILE, module_path};
 const NAME: &str = "osakarukan";
 const JAPANESE: u16 = 0x0411;
 
-const CATEGORIES: [GUID; 4] = [
+const CATEGORIES: [GUID; 5] = [
     GUID_TFCAT_TIP_KEYBOARD,
     GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
     GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
     GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    // 候補を自分で描くアプリでも使える
+    GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
 ];
 
 fn class_key() -> String {

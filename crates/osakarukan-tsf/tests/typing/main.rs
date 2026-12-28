@@ -9,6 +9,7 @@
 
 #![cfg(windows)]
 
+mod drawer;
 mod field;
 mod sandbox;
 mod stand_in;
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use drawer::{Drawer, Told};
 use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME};
 use osakarukan_ipc::{Glance, Manage, Preferences, Report, Request, STAND_IN_CODE};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
@@ -40,8 +42,8 @@ use windows::Win32::UI::TextServices::{
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, GUID_PROP_ATTRIBUTE, IS_PASSWORD, IS_PRIVATE, IS_SEARCH,
     ITfCategoryMgr, ITfClientId, ITfCompartmentMgr, ITfContext, ITfDocumentMgr, ITfEditSession,
     ITfEditSession_Impl, ITfKeyEventSink, ITfTextInputProcessorEx, ITfThreadMgr,
-    ITfThreadMgrEventSink, ITfThreadMgrEx, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
-    TF_TMAE_NOACTIVATETIP,
+    ITfThreadMgrEventSink, ITfThreadMgrEx, TF_CLUIE_SELECTION, TF_ES_READ, TF_ES_READWRITE,
+    TF_ES_SYNC, TF_SELECTION, TF_TMAE_NOACTIVATETIP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
@@ -556,6 +558,7 @@ fn types_into_an_application_without_registration() {
     println!("候補 {:?}", app.slowest.take());
 
     waits_for_the_place_of_the_text(&app);
+    lets_the_application_draw_the_candidates(&app);
 
     // 設定画面での変更が、つながっているアプリにすぐ効く
     let set = |style: &str, learning| {
@@ -819,6 +822,83 @@ fn waits_for_the_place_of_the_text(app: &App) {
     assert!(found.is_some());
     while app.key(ESCAPE) {}
     field::place(Some(PLACE));
+}
+
+/// 候補を自分で描くアプリには中身だけを渡し、読み上げるだけのアプリにはウィンドウも出す。
+fn lets_the_application_draw_the_candidates(app: &App) {
+    let before = app.text();
+    let settle = || {
+        // 位置が分からないときに候補を出すまでの時間より長く待つ
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(500) {
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let drawer = Drawer::new(&app.manager);
+    let convert = || {
+        // ほかの確認で使う語を学習させない
+        app.type_keys("koushou");
+        settle();
+        assert!(app.key(SPACE) && app.key(SPACE));
+        settle();
+    };
+
+    convert();
+    assert!(candidate_window().is_none(), "候補のウィンドウが出た");
+    let told = drawer.take();
+    println!("アプリへの知らせ {told:?}");
+    assert!(matches!(told[0], Told::Begun(..)));
+    let (texts, selected) = match told.last() {
+        Some(Told::Begun(texts, selected) | Told::Updated(texts, selected)) => (texts, *selected),
+        last => panic!("候補が渡らない {last:?}"),
+    };
+    let chosen = |index: u32| format!("{before}{}", texts[index as usize]);
+    assert!(texts.len() > 1);
+    assert_eq!(app.text(), chosen(selected));
+    // 次の候補を選ぶと、選んでいる位置だけが変わる
+    let list = drawer.list();
+    assert!(app.key(SPACE));
+    assert_eq!(drawer.take(), [Told::Updated(texts.clone(), selected + 1)]);
+    assert_eq!(app.text(), chosen(selected + 1));
+    unsafe {
+        assert_eq!(list.GetUpdatedFlags().unwrap(), TF_CLUIE_SELECTION);
+        let (mut starts, mut pages) = ([9; 2], 0);
+        list.GetPageIndex(&mut [], &mut pages).unwrap();
+        list.GetPageIndex(&mut starts, &mut pages).unwrap();
+        assert_eq!((pages, starts), (1, [0, 9]));
+        assert_eq!(list.GetDocumentMgr().unwrap(), app.document);
+        assert!(list.GetString(texts.len() as u32).is_err());
+        // 途中で、ウィンドウを出すように、また隠すように変えられる
+        assert!(!list.IsShown().unwrap().as_bool());
+        list.Show(true).unwrap();
+        assert!(list.IsShown().unwrap().as_bool() && candidate_window().is_some());
+        list.Show(false).unwrap();
+        assert!(!list.IsShown().unwrap().as_bool() && candidate_window().is_none());
+        assert!(app.key(SPACE));
+        settle();
+        assert!(candidate_window().is_none());
+    }
+    drawer.take();
+    while app.key(ESCAPE) {}
+    assert_eq!(drawer.take().last(), Some(&Told::Ended));
+    // 終わった後に、入力した文字を残さない
+    assert_eq!(unsafe { list.GetCount() }.unwrap(), 0);
+
+    drawer.want_window(true);
+    convert();
+    assert!(candidate_window().is_some());
+    assert!(matches!(drawer.take()[0], Told::Begun(..)));
+    // 確定しても終わりを知らせる
+    assert!(app.key(ENTER));
+    assert!(candidate_window().is_none());
+    assert_eq!(drawer.take().last(), Some(&Told::Ended));
+    app.choose(
+        before.encode_utf16().count() as i32,
+        app.text().encode_utf16().count() as i32,
+    );
+    clear(app);
+    assert_eq!(app.text(), before);
 }
 
 /// 続けて確定した語の組を覚え、画面キーボードで次の語を選べる。カーソルを動かしたら、つなげない。

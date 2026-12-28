@@ -11,6 +11,7 @@ mod edit;
 mod keys;
 mod late;
 mod local;
+mod offer;
 mod register;
 mod service;
 mod window;

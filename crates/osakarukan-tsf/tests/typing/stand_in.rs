@@ -19,6 +19,7 @@ unsafe impl Sync for Real {}
     ITfKeystrokeMgr,
     ITfSource,
     ITfCompartmentMgr,
+    ITfUIElementMgr,
     Agile = false
 )]
 pub struct StandIn(Real);
@@ -41,6 +42,30 @@ impl ITfSource_Impl for StandIn_Impl {
     }
     fn UnadviseSink(&self, cookie: u32) -> Result<()> {
         unsafe { self.real::<ITfSource>()?.UnadviseSink(cookie) }
+    }
+}
+
+impl ITfUIElementMgr_Impl for StandIn_Impl {
+    fn BeginUIElement(
+        &self,
+        element: Ref<ITfUIElement>,
+        show: *mut BOOL,
+        id: *mut u32,
+    ) -> Result<()> {
+        let real = self.real::<ITfUIElementMgr>()?;
+        unsafe { real.BeginUIElement(element.ok()?, show, id) }
+    }
+    fn UpdateUIElement(&self, id: u32) -> Result<()> {
+        unsafe { self.real::<ITfUIElementMgr>()?.UpdateUIElement(id) }
+    }
+    fn EndUIElement(&self, id: u32) -> Result<()> {
+        unsafe { self.real::<ITfUIElementMgr>()?.EndUIElement(id) }
+    }
+    fn GetUIElement(&self, id: u32) -> Result<ITfUIElement> {
+        unsafe { self.real::<ITfUIElementMgr>()?.GetUIElement(id) }
+    }
+    fn EnumUIElements(&self) -> Result<IEnumTfUIElements> {
+        Err(E_NOTIMPL.into())
     }
 }
 
