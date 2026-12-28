@@ -722,7 +722,10 @@ impl Window {
             } else if !status.words_work {
                 self.say("ユーザー辞書を読めません。user.tsvの内容を確認してください");
             } else if status.model_failed {
-                self.say("選んだ変換モデルを読めないため、同梱のモデルを使っています");
+                self.say(&format!(
+                    "選んだ変換モデルを読めないため、{}を使っています",
+                    with_mark(&status.bundled)
+                ));
             }
             *self.status.borrow_mut() = Some(status);
         }
@@ -745,6 +748,7 @@ impl Window {
         let _ = unsafe { EnableWindow(self.control(REMOVE_MODEL), is_added) };
         if let Some(Status {
             preferences,
+            bundled,
             models,
             model,
             ..
@@ -752,8 +756,7 @@ impl Window {
         {
             let list = self.control(MODEL);
             send(list, CB_RESETCONTENT, 0, 0);
-            for name in std::iter::once("同梱のモデル").chain(models.iter().map(String::as_str))
-            {
+            for name in std::iter::once(&with_mark(&bundled)).chain(&models) {
                 let name = wide(name);
                 send(list, CB_ADDSTRING, 0, name.as_ptr() as isize);
             }
@@ -838,10 +841,14 @@ impl Window {
     }
 
     fn remove_model(&self) {
-        let name = self.status.borrow().as_ref().and_then(|s| s.model.clone());
-        let Some(name) = name else { return };
+        let names = {
+            let status = self.status.borrow();
+            let status = status.as_ref();
+            status.and_then(|s| Some((s.model.clone()?, with_mark(&s.bundled))))
+        };
+        let Some((name, bundled)) = names else { return };
         let question = format!(
-            "変換モデル「{name}」を削除して、同梱のモデルに戻しますか？\n\
+            "変換モデル「{name}」を削除して、{bundled}に戻しますか？\n\
              追加したときに選んだ、元のファイルは消えません。"
         );
         if self.confirm(&question) {
@@ -1260,6 +1267,11 @@ impl Window {
 
 fn send(window: HWND, message: u32, wide: usize, long: isize) -> isize {
     unsafe { SendMessageW(window, message, Some(WPARAM(wide)), Some(LPARAM(long))).0 }
+}
+
+/// 同梱のモデルの、画面に出す名前。
+fn with_mark(bundled: &str) -> String {
+    format!("{bundled}（同梱）")
 }
 
 fn wide(text: &str) -> Vec<u16> {

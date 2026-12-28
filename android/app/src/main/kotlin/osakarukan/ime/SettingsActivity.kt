@@ -47,7 +47,8 @@ class SettingsActivity : Activity() {
     private lateinit var addModel: Button
     private lateinit var useModel: Button
     private lateinit var removeModel: Button
-    private var models = Models(emptyList(), null, false)
+    private val bundled get() = "${models.bundled}（同梱）"
+    private var models = Models("", emptyList(), null, false)
 
     /**
      * 画面に設定を写している間は、変更とみなさない。
@@ -131,7 +132,7 @@ class SettingsActivity : Activity() {
         }
         removeModel = button("使っている変換モデルを削除する...") {
             models.current?.let { name ->
-                ask("変換モデル「$name」を削除して、同梱のモデルに戻しますか？", "削除") {
+                ask("変換モデル「$name」を削除して、${bundled}に戻しますか？", "削除") {
                     changeModel(Protocol.removeModel(name), "変換モデルを削除しました")
                 }
             }
@@ -207,13 +208,13 @@ class SettingsActivity : Activity() {
             tuned.text = tuning?.let { (words, slips) -> "使用中：語${words}件、打ち間違い${slips}件" }
                 ?: "調整ファイルは使っていません"
             models = Protocol.models(report)
-            model.text = "使用中：${models.current ?: BUNDLED}"
+            model.text = "使用中：${models.current ?: bundled}"
             useModel.isEnabled = models.names.isNotEmpty()
             removeModel.isEnabled = models.current != null
             val works = report.getJSONObject("State").getBoolean("learning_works")
             message.text = when {
                 !works -> "学習データを読めないため、学習は止まっています"
-                models.hasFailed -> "選んだ変換モデルを読めないため、同梱のモデルを使っています"
+                models.hasFailed -> "選んだ変換モデルを読めないため、${bundled}を使っています"
                 else -> "使えます"
             }
         }
@@ -329,7 +330,7 @@ class SettingsActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("変換モデル")
             .setSingleChoiceItems(
-                names.map { it ?: BUNDLED }.toTypedArray(),
+                names.map { it ?: bundled }.toTypedArray(),
                 names.indexOf(models.current),
             ) { dialog, index ->
                 dialog.dismiss()
@@ -419,7 +420,6 @@ class SettingsActivity : Activity() {
         const val EXPORT = 1
         const val TUNE = 2
         const val MODEL = 3
-        private const val BUNDLED = "同梱のモデル"
 
         /** 読み込む調整ファイルの大きさの上限。変換エンジンでも確かめる。 */
         private const val MAX_TUNING = 400_000

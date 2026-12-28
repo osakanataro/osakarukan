@@ -119,6 +119,16 @@ impl Screen {
         String::from_utf16_lossy(&buffer[..length as usize])
     }
 
+    /// 選択肢のうち、選んでいるもの。ほかのプロセスの部品なので、`GetWindowTextW`では読めない。
+    fn chosen(&self, id: i32) -> String {
+        let mut buffer = [0_u16; 200];
+        let to = LPARAM(buffer.as_mut_ptr() as isize);
+        let size = WPARAM(buffer.len());
+        let length =
+            unsafe { SendMessageW(self.item(id), WM_GETTEXT, Some(size), Some(to)).0 } as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    }
+
     fn rows(&self, id: i32) -> isize {
         self.send(id, windows::Win32::UI::Controls::LVM_GETITEMCOUNT, 0)
     }
@@ -443,6 +453,7 @@ fn settings_can_be_changed_from_the_window() {
 
     // 変換モデル：追加、使えないファイル、切り替え、削除
     assert_eq!(screen.send(113, CB_GETCOUNT, 0), 1);
+    assert_eq!(screen.chosen(113), "jinen-v2-xsmall-Q5_K_M（同梱）");
     assert!(!screen.is_enabled(115));
     let model = data.path().join("another.gguf");
     std::fs::copy(variable("OSAKARUKAN_MODEL"), &model).unwrap();

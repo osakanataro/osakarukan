@@ -133,12 +133,12 @@ class SettingsActivityTest {
         }
         val bytes = activity.assets.open(Files.MODEL).use { it.readBytes() }
         choose("mine.gguf", bytes, "切り替えました")
-        assertEquals(Models(listOf("mine"), "mine", false), models())
+        assertEquals(Models("jinen-v2-xsmall-Q5_K_M", listOf("mine"), "mine", false), models())
         assertEquals(0, Files.incoming(activity).listFiles().orEmpty().size)
         // 使えないファイルでは、今のモデルを使い続ける
         choose("wrong.gguf", "text".toByteArray(), "ではありません")
         choose("wrong.txt", "text".toByteArray(), "1つ選んで")
-        assertEquals(Models(listOf("mine"), "mine", false), models())
+        assertEquals(Models("jinen-v2-xsmall-Q5_K_M", listOf("mine"), "mine", false), models())
 
         activity.press("変換モデルを切り替える")
         val list = ShadowAlertDialog.getLatestAlertDialog().listView

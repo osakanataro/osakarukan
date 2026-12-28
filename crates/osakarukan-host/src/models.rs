@@ -13,6 +13,8 @@ use osakarukan_core::file;
 
 const MODEL: &str = "model.gguf";
 const TOKENIZER: &str = "tokenizer.json";
+/// 画面に出す、同梱のモデルの名前。`tools/prepare-models.ps1`で用意するものと合わせる。
+pub const BUNDLED: &str = "jinen-v2-xsmall-Q5_K_M";
 /// 追加している途中のフォルダー。名前の一覧には出さない。
 const ADDING: &str = ".adding";
 /// 名前の長さの上限。

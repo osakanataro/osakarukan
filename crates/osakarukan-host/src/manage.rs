@@ -20,7 +20,7 @@ use osakarukan_ipc::{
     Answer, Learned, Manage, Page, Preferences, Report, Revision, Revisions, Status, Word,
 };
 
-use crate::models::Models;
+use crate::models::{BUNDLED, Models};
 
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
@@ -301,6 +301,7 @@ impl Store {
             learning_works: engine.learning.is_some(),
             words_work: engine.user.is_some(),
             tuning: self.tuning.as_ref().map(|t| (t.words.len(), t.slips.len())),
+            bundled: BUNDLED.to_string(),
             models: self.models.list(),
             model: self.models.current().map(String::from),
             model_failed: self.models.has_failed(),

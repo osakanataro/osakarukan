@@ -53,6 +53,8 @@ internal data class Preferences(
 
 /** 追加した変換モデルの名前と、使っているもの。同梱のモデルなら`null`。 */
 internal data class Models(
+    /** 同梱のモデルの名前。 */
+    val bundled: String,
     val names: List<String>,
     val current: String?,
     /** 選んだモデルを読めず、同梱のモデルで代わりをしている。 */
@@ -179,6 +181,7 @@ internal object Protocol {
     fun models(report: JSONObject): Models = report.getJSONObject("State").let { state ->
         val names = state.getJSONArray("models")
         Models(
+            state.getString("bundled"),
             List(names.length(), names::getString),
             if (state.isNull("model")) null else state.getString("model"),
             state.getBoolean("model_failed"),

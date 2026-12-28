@@ -174,6 +174,9 @@ pub struct Status {
     /// 使っている調整ファイルの、語と打ち間違いの件数。
     #[serde(default)]
     pub tuning: Option<(usize, usize)>,
+    /// 同梱の変換モデルの名前。
+    #[serde(default)]
+    pub bundled: String,
     /// 追加した変換モデルの名前。
     #[serde(default)]
     pub models: Vec<String>,
