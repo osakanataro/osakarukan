@@ -43,6 +43,8 @@ use crate::link::Link;
 
 /// `STATIC`で`&`をそのまま出す。
 const SS_NOPREFIX: u32 = 0x80;
+/// `STATIC`の文字を右に寄せる。
+const SS_RIGHT: u32 = 0x2;
 /// 拡大していないときの、画面の中の大きさ。
 const SIZE: (i32, i32) = (620, 470);
 const TITLE: PCWSTR = w!("osakarukan の設定");
@@ -64,6 +66,7 @@ const TUNE: u16 = 108;
 const UNTUNE: u16 = 109;
 const TUNED: u16 = 110;
 const FOLLOWING: u16 = 111;
+const VERSION: u16 = 112;
 const SEARCH: u16 = 201;
 const LEARNED: u16 = 202;
 const DISABLE: u16 = 203;
@@ -84,6 +87,15 @@ const MAX_TUNING: u64 = 400_000;
 
 const LABEL: u16 = 900;
 const MESSAGE: u16 = 901;
+
+/// この設定画面の版。調整中の版では、インストーラーを作るときに指定した識別符が後ろに付く。
+fn version() -> String {
+    let number = env!("CARGO_PKG_VERSION");
+    match option_env!("OSAKARUKAN_TAG") {
+        Some(tag) if !tag.is_empty() => format!("バージョン {number}-{tag}"),
+        _ => format!("バージョン {number}"),
+    }
+}
 
 /// 部品と、拡大していないときの位置。
 struct Control {
@@ -335,6 +347,15 @@ impl Window {
             let name = wide(name);
             send(list, CB_ADDSTRING, 0, name.as_ptr() as isize);
         }
+        self.add(
+            instance,
+            Some(0),
+            VERSION,
+            w!("STATIC"),
+            &version(),
+            SS_NOPREFIX | SS_RIGHT,
+            (375, 54, 220, 20),
+        )?;
         check(PREDICTION, "予測変換を使う", (30, 84, 540, 24))?;
         check(CORRECTION, "隣のキーの打ち間違いを補う", (30, 112, 540, 24))?;
         label(

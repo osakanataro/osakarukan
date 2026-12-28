@@ -43,6 +43,16 @@ class SettingsActivityTest {
         assertEquals(wanted, preferences())
     }
 
+    @Test
+    fun theVersionIsShown() {
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName!!
+        assertTrue(version.matches(Regex("""\d+\.\d+\.\d+(-.+)?""")))
+        val found = ArrayList<View>()
+        activity.window.decorView.findViewsWithText(found, "バージョン $version", View.FIND_VIEWS_WITH_TEXT)
+        assertEquals(1, found.size)
+    }
+
     /** 保存できなかった変更は画面にも残さず、設定画面のない端末でも落ちない。 */
     @Test
     fun failuresAreShownAndUndone() {

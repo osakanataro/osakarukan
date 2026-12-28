@@ -15,12 +15,14 @@ function Invoke-Checked { param([string]$Exe, [string[]]$Arguments) & $Exe @Argu
 # ビルドしたPCのフォルダー名には利用者の名前が入る。プログラムに残さない
 $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
 $folders = @{ $cargo = 'cargo'; $root = 'osakarukan'; $target = 'target' }
-$before = $env:CARGO_ENCODED_RUSTFLAGS, $env:CL
+$before = $env:CARGO_ENCODED_RUSTFLAGS, $env:CL, $env:OSAKARUKAN_TAG
+# 設定画面に出す版にも、識別符を付ける
+$env:OSAKARUKAN_TAG = $Tag
 $env:CARGO_ENCODED_RUSTFLAGS = ($folders.Keys | ForEach-Object { "--remap-path-prefix=$_=$($folders[$_])" }) -join [char]0x1f
 $env:CL = ($folders.Keys | ForEach-Object { "/d1trimfile:`"$_\\`"" }) -join ' '
 
 Invoke-Checked cargo @('build', '--release', '-p', 'osakarukan-server', '-p', 'osakarukan-tsf', '-p', 'osakarukan-settings', '-p', 'osakarukan-keyboard')
-$env:CARGO_ENCODED_RUSTFLAGS, $env:CL = $before
+$env:CARGO_ENCODED_RUSTFLAGS, $env:CL, $env:OSAKARUKAN_TAG = $before
 
 foreach ($name in 'osakarukan-server.exe', 'osakarukan.dll', 'osakarukan-settings.exe', 'osakarukan-keyboard.exe') {
     # 1バイトを1文字として読み、UTF-8とUTF-16のどちらの形でも探す

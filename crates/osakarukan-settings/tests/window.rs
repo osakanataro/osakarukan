@@ -362,6 +362,8 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(screen.send(102, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(103, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(105, BM_GETCHECK, 0), 0);
+    let version = concat!("バージョン ", env!("CARGO_PKG_VERSION"));
+    assert!(screen.read(112).starts_with(version));
     screen.save("general.bmp");
     assert_eq!(screen.send(107, BM_GETCHECK, 0), 0);
     screen.click(102);

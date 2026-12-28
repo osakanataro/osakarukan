@@ -67,6 +67,7 @@ class SettingsActivity : Activity() {
         })
 
         message = note("変換エンジンを読み込んでいます")
+        note("バージョン ${packageManager.getPackageInfo(packageName, 0).versionName}")
         note("\n使い始めるには、1と2の順に押してください。")
         button("1. osakarukanを有効にする") {
             launch(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
