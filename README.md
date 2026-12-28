@@ -157,6 +157,19 @@ $env:OSAKARUKAN_BUILD = "$env:CARGO_TARGET_DIR\release"
 android\gradlew.bat -p android :app:testDebugUnitTest
 ```
 
+## 参考にしたもの
+
+Windowsとの接続部分（TSF）は、osakarukanのために新しく書いた。次のものは、設計や動作の参考にした。
+
+| 対象 | 参考にした内容 |
+|---|---|
+| [karukan](https://github.com/togatoga/karukan)の`karukan-im` | 入力状態の管理の設計。コードは組み込んでいない |
+| [rakukan](https://github.com/fukuyori/rakukan) | 変換の速さの目標。使ったときの処理時間を目安にした |
+| [Mozc](https://github.com/google/mozc) | MS-IME風などのキー割り当て |
+| [Chromium](https://github.com/chromium/chromium)、[Firefox](https://github.com/mozilla-firefox/firefox) | IMEを受ける側の動き。シークレットウィンドウの見分け方など |
+
+変換エンジンに取り込んだkarukanの部品と、Mozcの辞書については、「構成」と「ライセンス」に書いた。
+
 ## ライセンス
 
 osakarukanのために作ったプログラムは、[MIT License](LICENSE-MIT)または[Apache License 2.0](LICENSE-APACHE)で使える。どちらかを選べる。
