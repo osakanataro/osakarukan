@@ -159,7 +159,9 @@ android\gradlew.bat -p android :app:testDebugUnitTest
 
 ## 参考にしたもの
 
-Windowsとの接続部分（TSF）は、osakarukanのために新しく書いた。次のものは、設計や動作の参考にした。
+WindowsのIMEの仕組み（TSF）につなぐ部分は、Microsoftの[`windows`クレート](https://github.com/microsoft/windows-rs)を使い、osakarukanのためにRustで新しく書いた。TSFの一般的な作法に沿っているが、サンプルやほかのIMEのソースを取得して手本にしたものではない。
+
+次のものは、設計や動作の参考にした。
 
 | 対象 | 参考にした内容 |
 |---|---|
