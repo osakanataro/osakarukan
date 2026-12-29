@@ -1,7 +1,7 @@
 ﻿# Windows用のインストーラーを作る。リポジトリの最上位のフォルダーで実行する
 # 環境変数はREADMEの「ビルドとテスト（Windows）」と同じ。長いパスで失敗するときは、CARGO_TARGET_DIRを短くする
 # RuntimeKey：Visual C++のランタイムを調べるレジストリーのキー。ない場合の動きを試すときに変える
-# Tag：調整中の版に付ける識別符。`tune.1`なら、版は`0.0.4-tune.1`になる
+# Tag：調整中の版に付ける識別符。`tune.1`なら、版は`0.0.5-tune.1`になる
 param([switch]$Inspect, [string]$RuntimeKey, [string]$Tag)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
