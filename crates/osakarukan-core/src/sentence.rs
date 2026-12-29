@@ -4,7 +4,7 @@ use anyhow::Result;
 
 use crate::align::{Kind, Token, align, clauses};
 use crate::dictionary::Dictionary;
-use crate::learning::{Clause, Learning};
+use crate::learning::{Clause, Learning, Lesson};
 use crate::user_dictionary::UserDictionary;
 use crate::{Candidate, Extra, MAX_READING, Source, symbol};
 
@@ -475,12 +475,17 @@ fn strip_tail<'a>(surface: &'a str, tail: &str) -> Option<&'a str> {
 ///
 /// LLMの変換をそのまま確定した文節は覚えない。覚えると、文脈に合わせて選ばれた語が、
 /// 別の文脈でも優先されてしまう。
-pub(crate) fn lessons(segments: &[Segment]) -> Vec<Clause> {
+///
+/// 学習した語は、選ばなくても、使ったことを覚える。
+pub(crate) fn lessons(segments: &[Segment]) -> Vec<Lesson> {
     segments
         .iter()
         .filter(|s| s.chosen || s.source == Source::Learned)
-        .map(Segment::lesson)
-        .filter(|word| !symbol::is_symbol_for_word(&word.reading, &word.surface))
+        .map(|s| Lesson {
+            word: s.lesson(),
+            chosen: s.chosen,
+        })
+        .filter(|l| !symbol::is_symbol_for_word(&l.word.reading, &l.word.surface))
         .collect()
 }
 
@@ -824,7 +829,8 @@ mod tests {
             Source::Dictionary,
             Some(&f.dictionary),
         );
-        assert_eq!(lessons(&segments), [Clause::new("かんじ", "幹事")]);
+        let word = Clause::new("かんじ", "幹事");
+        assert_eq!(lessons(&segments), [Lesson { word, chosen: true }]);
     }
 
     #[test]
@@ -872,7 +878,8 @@ mod tests {
         let learned = |reading: &str, surface: &str| {
             let mut segments = f.run(|s| s.convert(reading, ""));
             choose(&mut segments[0], surface, Source::Llm, Some(&f.dictionary));
-            lessons(&segments)
+            let lessons = lessons(&segments).into_iter();
+            lessons.map(|lesson| lesson.word).collect::<Vec<_>>()
         };
         assert_eq!(
             learned("かいた", "書いた"),

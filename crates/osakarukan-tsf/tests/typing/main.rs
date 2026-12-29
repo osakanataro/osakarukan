@@ -165,12 +165,19 @@ impl App {
 
     /// 上の16ビットに文字が入ることもあるキー。
     fn code(&self, key: usize) -> bool {
+        self.send(key, false)
+    }
+
+    /// `is_repeated`は、押し続けている間の繰り返し。
+    fn send(&self, key: usize, is_repeated: bool) -> bool {
         let sink: ITfKeyEventSink = self.service.cast().unwrap();
         let started = Instant::now();
-        let (key, none) = (WPARAM(key), LPARAM(0));
+        let (key, flags) = (WPARAM(key), LPARAM(isize::from(is_repeated) << 30));
         let is_used = unsafe {
-            sink.OnTestKeyDown(&self.seen, key, none).unwrap().as_bool()
-                && sink.OnKeyDown(&self.seen, key, none).unwrap().as_bool()
+            sink.OnTestKeyDown(&self.seen, key, flags)
+                .unwrap()
+                .as_bool()
+                && sink.OnKeyDown(&self.seen, key, flags).unwrap().as_bool()
         };
         self.slowest.set(self.slowest.get().max(started.elapsed()));
         pump();
@@ -720,10 +727,16 @@ fn types_into_an_application_without_registration() {
     drop(server);
     std::thread::sleep(Duration::from_millis(300));
     app.slowest.take();
-    assert!(!app.key(b'A'.into()));
+    // 文字を残して終えたときのキーは、押し続けている間も、アプリに渡さない
+    assert!(app.key(ENTER));
     println!("変換プロセスが落ちた後のキー {:?}", app.slowest.take());
     assert_eq!(app.text(), format!("{chosen}あいうえ"));
     assert!(!app.is_open());
+    assert!(app.send(ENTER.into(), true));
+    // 押し直せば渡す
+    assert!(!app.key(ENTER));
+    assert!(!app.send(ENTER.into(), true));
+    assert_eq!(app.text(), format!("{chosen}あいうえ"));
 
     continues_after_a_restart(&app, &folder);
 
@@ -1079,7 +1092,8 @@ fn continues_after_a_restart(app: &App, folder: &Path) {
     }
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(app.text(), format!("{before}あい"));
-    assert!(!app.key(b'U'.into()));
+    // 残した文字があるので、このキーもアプリに渡さない
+    assert!(app.key(b'U'.into()));
     let (text, marks) = app.read();
     assert_eq!(text, format!("{before}あい"));
     assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));

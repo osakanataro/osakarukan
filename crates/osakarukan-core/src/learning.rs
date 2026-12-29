@@ -6,13 +6,14 @@
 //!   ときの整理だけ。
 //! - 読みと表記は、ログにもエラーにも含めない。
 
+use std::cmp::Ordering;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Row, params};
 
 use crate::file;
 use crate::protect::Protector;
@@ -56,6 +57,14 @@ impl Clause {
             surface: surface.into(),
         }
     }
+}
+
+/// 1回の確定から学習する語。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lesson {
+    pub word: Clause,
+    /// 利用者が選んだか。`false`なら、前に覚えた語が、選ばないまま確定された。
+    pub chosen: bool,
 }
 
 /// 設定画面の一覧に出す1件。
@@ -161,31 +170,52 @@ impl Learning {
         Ok(found)
     }
 
-    /// 1回の確定を文節ごとに記録する。
+    /// 1回の確定で利用者が選んだ語を記録する。
     ///
     /// `private`はパスワード欄やシークレット入力のとき。何も記録しない。
     pub fn record(&mut self, clauses: &[Clause], private: bool) -> Result<()> {
-        self.record_at(clauses, private, now())
+        let lessons = clauses.iter().cloned();
+        let lessons: Vec<Lesson> = lessons.map(|word| Lesson { word, chosen: true }).collect();
+        self.record_lessons(&lessons, private)
     }
 
-    fn record_at(&mut self, clauses: &[Clause], private: bool, now: i64) -> Result<()> {
+    /// 1回の確定を記録する。`private`は`record`と同じ。
+    pub(crate) fn record_lessons(&mut self, lessons: &[Lesson], private: bool) -> Result<()> {
+        self.record_at(lessons, private, now())
+    }
+
+    fn record_at(&mut self, lessons: &[Lesson], private: bool, now: i64) -> Result<()> {
         // 記録しない確定の後に「直前の確定」を無効化しても、その前の語に効かないようにする
         self.last_commit.clear();
         if !self.enabled || private {
             return Ok(());
         }
-        let usable: Vec<Clause> = clauses.iter().filter(|c| is_usable(c)).cloned().collect();
+        let usable = lessons.iter().filter(|lesson| is_usable(&lesson.word));
+        let usable: Vec<&Lesson> = usable.collect();
         if usable.is_empty() {
             return Ok(());
         }
         let transaction = self.db.transaction()?;
-        for clause in &usable {
+        let mut last: i64 =
+            transaction.query_row("SELECT ifnull(max(chosen), 0) FROM learning", [], |row| {
+                row.get(0)
+            })?;
+        for Lesson { word, chosen } in &usable {
+            // 選ばずに確定しただけなら0にして、前の番号を残す
+            let number = if *chosen {
+                last += 1;
+                last
+            } else {
+                0
+            };
             // disabledには触れないので、無効の語は確定し直しても無効のまま
             transaction.execute(
-                "INSERT INTO learning (reading, surface, last_used) VALUES (?1, ?2, ?3)
+                "INSERT INTO learning (reading, surface, last_used, chosen)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (reading, surface)
-                 DO UPDATE SET count = count + 1, last_used = excluded.last_used",
-                params![clause.reading, clause.surface, now],
+                 DO UPDATE SET count = count + 1, last_used = excluded.last_used,
+                     chosen = max(chosen, excluded.chosen)",
+                params![word.reading, word.surface, now, number],
             )?;
         }
         transaction.execute(
@@ -195,7 +225,7 @@ impl Learning {
             [i64::try_from(self.limit)?],
         )?;
         transaction.commit()?;
-        self.last_commit = usable;
+        self.last_commit = usable.into_iter().map(|l| l.word.clone()).collect();
         self.commits += 1;
         self.dirty = true;
         Ok(())
@@ -333,7 +363,9 @@ impl Learning {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// 読みが一致する表記を、よく使う順、最近使った順に返す。
+    /// 読みが一致する表記を返す。最後に選んだ語が先。
+    ///
+    /// 選んだ順が分からない、前の版で覚えた語は、その後によく使う順、最近使った順に続く。
     pub fn lookup(&self, reading: &str) -> Result<Vec<String>> {
         self.lookup_at(reading, now())
     }
@@ -354,16 +386,13 @@ impl Learning {
 
     fn learned(&self, reading: &str, now: i64) -> Result<Vec<String>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT surface, count, last_used FROM learning
+            "SELECT reading, surface, count, last_used, chosen FROM learning
              WHERE reading = ?1 AND disabled = 0",
         )?;
-        let rows = statement.query_map([reading], |row| {
-            let score = score(row.get(1)?, row.get(2)?, now);
-            Ok((row.get::<_, String>(0)?, score))
-        })?;
+        let rows = statement.query_map([reading], |row| Ranked::read(row, now))?;
         let mut found = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        found.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(found.into_iter().map(|(surface, _)| surface).collect())
+        found.sort_by(Ranked::cmp_same_reading);
+        Ok(found.into_iter().map(|found| found.word.surface).collect())
     }
 
     /// 表記が一致する記録の読み。最近使ったもの。なければ、調整ファイルの語の読み。
@@ -388,6 +417,8 @@ impl Learning {
     }
 
     /// 読みが`prefixes`のどれかで始まる記録を、よく使う順、最近使った順に返す。
+    ///
+    /// 読みが同じ語の間では、最後に選んだ語が先。
     pub fn predict(&self, prefixes: &[String], limit: usize) -> Result<Vec<Clause>> {
         self.predict_at(prefixes, limit, now())
     }
@@ -413,7 +444,7 @@ impl Learning {
 
     fn learned_from(&self, prefixes: &[String], limit: usize, now: i64) -> Result<Vec<Clause>> {
         let mut statement = self.db.prepare_cached(
-            "SELECT reading, surface, count, last_used FROM learning
+            "SELECT reading, surface, count, last_used, chosen FROM learning
              WHERE reading >= ?1 AND reading < ?2 AND disabled = 0",
         )?;
         // 「か」と「かい」のように範囲が重なるときは、短いほうだけを調べる
@@ -426,24 +457,27 @@ impl Learning {
         let mut found = Vec::new();
         for prefix in ranges {
             let end = format!("{prefix}{}", char::MAX);
-            let rows = statement.query_map([prefix, &end], |row| {
-                let score = score(row.get(2)?, row.get(3)?, now);
-                Ok((
-                    Clause::new(row.get::<_, String>(0)?, row.get::<_, String>(1)?),
-                    score,
-                ))
-            })?;
+            let rows = statement.query_map([prefix, &end], |row| Ranked::read(row, now))?;
             for row in rows {
                 found.push(row?);
             }
         }
-        found.sort_by(|a: &(Clause, f64), b| {
-            b.1.total_cmp(&a.1)
-                .then_with(|| a.0.reading.cmp(&b.0.reading))
-                .then_with(|| a.0.surface.cmp(&b.0.surface))
+        found.sort_by(|a, b| {
+            let by_reading = a.word.reading.cmp(&b.word.reading);
+            by_reading.then_with(|| a.cmp_same_reading(b))
         });
+        // 読みが同じ語の間で、点数を選んだ順に付け直す。ほかの読みとの並びは、よく使う順のまま
+        for same in found.chunk_by_mut(|a, b| a.word.reading == b.word.reading) {
+            let mut scores: Vec<f64> = same.iter().map(|found| found.score).collect();
+            scores.sort_by(|a, b| b.total_cmp(a));
+            for (found, score) in same.iter_mut().zip(scores) {
+                found.score = score;
+            }
+        }
+        // 点数が同じなら、今の並びを保つ
+        found.sort_by(|a, b| b.score.total_cmp(&a.score));
         found.truncate(limit);
-        Ok(found.into_iter().map(|(clause, _)| clause).collect())
+        Ok(found.into_iter().map(|found| found.word).collect())
     }
 
     /// 一覧。`query`が読みか表記に含まれるものを、新しい順に返す。無効の記録も含む。
@@ -556,6 +590,32 @@ fn can_follow(clause: &Clause) -> bool {
         && !has_number(&clause.surface)
 }
 
+/// 並べるために読んだ1件。
+struct Ranked {
+    word: Clause,
+    score: f64,
+    /// 何番目に選んだか。大きいほど新しい。分からなければ0。
+    chosen: i64,
+}
+
+impl Ranked {
+    /// `reading, surface, count, last_used, chosen`の行から作る。
+    fn read(row: &Row, now: i64) -> rusqlite::Result<Self> {
+        Ok(Self {
+            word: Clause::new(row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+            score: score(row.get(2)?, row.get(3)?, now),
+            chosen: row.get(4)?,
+        })
+    }
+
+    fn cmp_same_reading(&self, other: &Self) -> Ordering {
+        let by_choice = other.chosen.cmp(&self.chosen);
+        by_choice
+            .then_with(|| other.score.total_cmp(&self.score))
+            .then_with(|| self.word.surface.cmp(&other.word.surface))
+    }
+}
+
 /// 確定回数を、最後に使ってからの時間で割り引く。
 fn score(count: u32, last_used: i64, now: i64) -> f64 {
     let age = now.saturating_sub(last_used).max(0) as f64;
@@ -587,9 +647,20 @@ fn empty() -> Result<Connection> {
              PRIMARY KEY (reading, surface)
          );",
     )?;
+    add_chosen(&db)?;
     add_revisions(&db)?;
     add_links(&db)?;
     Ok(db)
+}
+
+/// 何番目に選んだかの列を用意する。前の版が保存したファイルにはない。
+///
+/// 前の版は列の名前を挙げて読み書きするので、この列があっても使える。
+fn add_chosen(db: &Connection) -> Result<()> {
+    if db.prepare("SELECT chosen FROM learning").is_err() {
+        db.execute_batch("ALTER TABLE learning ADD COLUMN chosen INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
 }
 
 /// 続けて確定した文節の表を用意する。前の版が保存したファイルにはない。
@@ -631,6 +702,7 @@ fn load(plain: &[u8]) -> Result<Connection> {
         bail!("整合性の確認に失敗しました");
     }
     db.prepare("SELECT reading, surface, count, last_used, disabled FROM learning")?;
+    add_chosen(&db)?;
     add_revisions(&db)?;
     db.prepare("SELECT previous, typed, meant, count, last_used FROM revision")?;
     add_links(&db)?;
@@ -673,6 +745,77 @@ mod tests {
         Clause::new("かんじ", "漢字")
     }
 
+    /// 選ばずに確定した語。
+    fn used(word: Clause) -> [Lesson; 1] {
+        [Lesson {
+            word,
+            chosen: false,
+        }]
+    }
+
+    fn chosen(word: Clause) -> [Lesson; 1] {
+        [Lesson { word, chosen: true }]
+    }
+
+    #[test]
+    fn the_last_choice_comes_first() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        let feeling = || Clause::new("かんじ", "感じ");
+        learning.record_at(&chosen(kanji()), false, 0).unwrap();
+        for _ in 0..5 {
+            learning.record_at(&used(kanji()), false, 0).unwrap();
+        }
+        learning.record_at(&chosen(feeling()), false, 0).unwrap();
+        assert_eq!(learning.lookup_at("かんじ", 0).unwrap(), ["感じ", "漢字"]);
+
+        // 選ばずに確定しても、順は変わらない
+        for _ in 0..9 {
+            learning.record_at(&used(kanji()), false, 1).unwrap();
+        }
+        assert_eq!(learning.lookup_at("かんじ", 1).unwrap()[0], "感じ");
+
+        // 予測でも同じ。ほかの読みとは、よく使う順
+        let often = Clause::new("かんたん", "簡単");
+        for _ in 0..3 {
+            learning
+                .record_at(&chosen(often.clone()), false, 1)
+                .unwrap();
+        }
+        let found = learning.predict_at(&["かん".into()], 9, 1).unwrap();
+        assert_eq!(found, [feeling(), often, kanji()]);
+
+        // 保存しても残り、選び直せば戻る
+        learning.save().unwrap();
+        let mut learning = open(&dir);
+        assert_eq!(learning.lookup_at("かんじ", 1).unwrap()[0], "感じ");
+        learning.record_at(&chosen(kanji()), false, 1).unwrap();
+        assert_eq!(learning.lookup_at("かんじ", 1).unwrap()[0], "漢字");
+    }
+
+    #[test]
+    fn data_without_the_order_of_choices_is_kept() {
+        let dir = TempDir::new().unwrap();
+        let mut learning = open(&dir);
+        for (word, count) in [(kanji(), 3), (Clause::new("かんじ", "幹事"), 1)] {
+            for _ in 0..count {
+                learning.record_at(&chosen(word.clone()), false, 0).unwrap();
+            }
+        }
+        learning
+            .db
+            .execute_batch("ALTER TABLE learning DROP COLUMN chosen")
+            .unwrap();
+        learning.save().unwrap();
+
+        let mut learning = open(&dir);
+        assert_eq!(learning.lookup_at("かんじ", 0).unwrap(), ["漢字", "幹事"]);
+        let feeling = Clause::new("かんじ", "感じ");
+        learning.record_at(&chosen(feeling), false, 0).unwrap();
+        let found = learning.lookup_at("かんじ", 0).unwrap();
+        assert_eq!(found, ["感じ", "漢字", "幹事"]);
+    }
+
     fn contains(bytes: &[u8], text: &str) -> bool {
         bytes.windows(text.len()).any(|w| w == text.as_bytes())
     }
@@ -704,15 +847,15 @@ mod tests {
         let mut learning = open(&dir);
         let other = Clause::new("かんじ", "幹事");
         for _ in 0..3 {
-            learning.record_at(&[kanji()], false, 0).unwrap();
+            learning.record_at(&used(kanji()), false, 0).unwrap();
         }
-        learning.record_at(&[other], false, 0).unwrap();
+        learning.record_at(&used(other), false, 0).unwrap();
         assert_eq!(learning.lookup_at("かんじ", 0).unwrap(), ["漢字", "幹事"]);
 
         // 90日たつと3回分は約0.4回分になり、新しい1回に負ける
         let later = 90 * DAY;
         learning
-            .record_at(&[Clause::new("かんじ", "感じ")], false, later)
+            .record_at(&used(Clause::new("かんじ", "感じ")), false, later)
             .unwrap();
         assert_eq!(learning.lookup_at("かんじ", later).unwrap()[0], "感じ");
     }
@@ -875,11 +1018,11 @@ mod tests {
     fn pruning_drops_old_words_but_never_disabled_ones() {
         let dir = TempDir::new().unwrap();
         let mut learning = open_with(&dir, 2);
-        learning.record_at(&[kanji()], false, 1).unwrap();
+        learning.record_at(&used(kanji()), false, 1).unwrap();
         learning.set_disabled(&kanji(), true).unwrap();
         for (time, reading) in [(2, "あ"), (3, "い"), (4, "う")] {
             learning
-                .record_at(&[Clause::new(reading, "字")], false, time)
+                .record_at(&used(Clause::new(reading, "字")), false, time)
                 .unwrap();
         }
         let left: Vec<_> = learning
@@ -924,9 +1067,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut learning = open_with(&dir, 1);
         learning
-            .record_at(&[Clause::new("けす", "消去対象")], false, 1)
+            .record_at(&used(Clause::new("けす", "消去対象")), false, 1)
             .unwrap();
-        learning.record_at(&[kanji()], false, 2).unwrap();
+        learning.record_at(&used(kanji()), false, 2).unwrap();
         let plain = learning.db.serialize("main").unwrap();
         assert!(contains(&plain, "漢字"));
         assert!(!contains(&plain, "消去対象"));

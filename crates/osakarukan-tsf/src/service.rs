@@ -80,6 +80,14 @@ struct Watched {
     cookie: u32,
 }
 
+/// アプリに渡さないキー。
+#[derive(Clone, Copy)]
+struct Stopped {
+    key: usize,
+    /// 押したことが、もう届いたか。その後は、押し続けている間の繰り返しだけを止める。
+    is_pressed: bool,
+}
+
 /// TSFを呼ぶと、その中から別のメソッドが呼ばれることがある。
 /// `RefCell`を借りたままTSFを呼ばないこと。
 pub struct State {
@@ -95,6 +103,9 @@ pub struct State {
     again: Late,
     /// 日本語入力がオンか。変換プロセスの状態の写し。
     on: Cell<bool>,
+    /// 返事がなく、文字を残して入力を終えたときのキー。アプリに渡すと、`Enter`なら
+    /// 書きかけのまま送信されうるので、IMEで止める。
+    stopped: Cell<Option<Stopped>>,
     /// 最後に確定した文字。カーソルがその直後を離れたら空にする。
     last: RefCell<String>,
     watched: RefCell<Option<Watched>>,
@@ -114,6 +125,7 @@ impl TextService {
             late: Late::default(),
             again: Late::default(),
             on: Cell::new(false),
+            stopped: Cell::default(),
             last: RefCell::default(),
             watched: RefCell::default(),
             _alive: Alive::new(),
@@ -153,10 +165,26 @@ impl State {
         field != Some(Field::Password)
     }
 
-    fn test(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
+    fn is_stopped(&self, key: WPARAM, flags: LPARAM) -> bool {
+        const IS_REPEATED: isize = 1 << 30;
+        self.stopped.get().is_some_and(|stopped| {
+            stopped.key == key.0 && (!stopped.is_pressed || flags.0 & IS_REPEATED != 0)
+        })
+    }
+
+    fn stop(&self, key: WPARAM, is_pressed: bool) {
+        let key = key.0;
+        self.stopped.set(Some(Stopped { key, is_pressed }));
+    }
+
+    fn test(&self, context: &ITfContext, key: WPARAM, flags: LPARAM) -> Result<BOOL> {
         let Some(name) = keys::name(key.0) else {
             return Ok(false.into());
         };
+        if self.is_stopped(key, flags) {
+            return Ok(true.into());
+        }
+        self.stopped.take();
         // オフの間の普通の文字は、変換プロセスに尋ねるまでもなくアプリに渡す
         // 画面キーボードが出ていれば、英単語の続きを出すことがある
         let is_plain = !self.on.get() && name.chars().count() == 1;
@@ -167,15 +195,19 @@ impl State {
             return Ok(false.into());
         }
         let Some(reply) = self.ask(&Request::Test(name)) else {
-            self.lost();
-            return Ok(false.into());
+            return Ok(self.lost(key).into());
         };
         if self.connection.borrow_mut().take_renewed() {
             // 未確定の文字を知らない相手に続きを頼むと、見えている文字が消えるので、残して終える
-            self.end_composition();
+            if self.end_composition() {
+                self.stop(key, false);
+            }
         }
         // 変換プロセスが始め直されていれば、状態がずれている
         let _ = self.show_state(&self.active()?, reply.screen.on);
+        if self.stopped.get().is_some() {
+            return Ok(true.into());
+        }
         if !reply.consumed {
             // アプリに渡るキーのことは、変換プロセスも知っている
             self.last.take();
@@ -199,11 +231,17 @@ impl State {
     }
 
     /// 変換プロセスを使えなくなった。見えている文字はアプリに残し、普通の入力に戻す。
-    fn lost(&self) {
-        self.end_composition();
+    ///
+    /// 残す文字があったときは、押したキーをアプリに渡さないように、`true`を返す。
+    fn lost(&self, key: WPARAM) -> bool {
+        let had_text = self.end_composition();
+        if had_text {
+            self.stop(key, false);
+        }
         if let Ok(active) = self.active() {
             let _ = self.show_state(&active, false);
         }
+        had_text
     }
 
     /// 未確定の文字を、見えているまま確定する。変換プロセスも持っていなければ`false`。
@@ -295,14 +333,21 @@ impl TextService_Impl {
         }
     }
 
-    fn press(&self, context: &ITfContext, key: WPARAM) -> Result<BOOL> {
+    fn press(&self, context: &ITfContext, key: WPARAM, flags: LPARAM) -> Result<BOOL> {
         // 確認をせずに送ってくるアプリもあるので、ここでも確かめる
-        if !self.test(context, key)?.as_bool() {
+        if !self.test(context, key, flags)?.as_bool() {
             return Ok(false.into());
         }
+        if self.stopped.get().is_some() {
+            self.stop(key, true);
+            return Ok(true.into());
+        }
         let Some(reply) = keys::name(key.0).and_then(|name| self.ask(&Request::Press(name))) else {
-            self.lost();
-            return Ok(false.into());
+            let had_text = self.lost(key);
+            if had_text {
+                self.stop(key, true);
+            }
+            return Ok(had_text.into());
         };
         let reply = if reply.again == Some(Again::Ask) {
             // 選んだ文字がないなど、再変換できなければ、キーをアプリに渡す
@@ -560,16 +605,16 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
         })
     }
 
-    fn OnTestKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
-        guard(|| self.test(context.ok()?, key))
+    fn OnTestKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, flags: LPARAM) -> Result<BOOL> {
+        guard(|| self.test(context.ok()?, key, flags))
     }
 
     fn OnTestKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
         Ok(false.into())
     }
 
-    fn OnKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
-        guard(|| self.press(context.ok()?, key))
+    fn OnKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, flags: LPARAM) -> Result<BOOL> {
+        guard(|| self.press(context.ok()?, key, flags))
     }
 
     fn OnKeyUp(&self, _: Ref<ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {

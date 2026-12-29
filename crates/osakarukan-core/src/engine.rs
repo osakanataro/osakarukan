@@ -7,7 +7,7 @@ use anyhow::Result;
 use karukan_engine::RomajiConverter;
 
 use crate::dictionary::Dictionary;
-use crate::learning::{Clause, Learning};
+use crate::learning::{Clause, Learning, Lesson};
 use crate::predict::{self, Prediction, Words};
 use crate::revision::Slip;
 use crate::sentence::{self, Segment, Sentences};
@@ -395,10 +395,9 @@ impl Engine {
         private: bool,
     ) -> Result<Option<u64>> {
         let mut lessons = sentence::lessons(&after[done..]);
-        for lesson in sentence::resized_lessons(before, after, done) {
-            if !lessons.contains(&lesson) {
-                lessons.push(lesson);
-            }
+        for word in sentence::resized_lessons(before, after, done) {
+            lessons.retain(|lesson| lesson.word != word);
+            lessons.push(Lesson { word, chosen: true });
         }
         self.learn(&lessons, private)
     }
@@ -410,7 +409,13 @@ impl Engine {
         private: bool,
     ) -> Result<Option<u64>> {
         let clause = Clause::new(prediction.reading.as_str(), prediction.surface.as_str());
-        self.learn(&[clause], private)
+        self.learn(
+            &[Lesson {
+                word: clause,
+                chosen: true,
+            }],
+            private,
+        )
     }
 
     /// 英字を打つ間に、続きの候補を出すか。
@@ -430,14 +435,15 @@ impl Engine {
 
     /// 選んだ英単語を学習する。文の初めの大文字などは覚えない。
     pub(crate) fn commit_english(&mut self, word: &str, private: bool) -> Result<Option<u64>> {
-        self.learn(&[Clause::new(word.to_ascii_lowercase(), word)], private)
+        let word = Clause::new(word.to_ascii_lowercase(), word);
+        self.learn(&[Lesson { word, chosen: true }], private)
     }
 
-    fn learn(&mut self, clauses: &[Clause], private: bool) -> Result<Option<u64>> {
+    fn learn(&mut self, lessons: &[Lesson], private: bool) -> Result<Option<u64>> {
         let Some(learning) = &mut self.learning else {
             return Ok(None);
         };
-        learning.record(clauses, private)?;
+        learning.record_lessons(lessons, private)?;
         Ok(learning.last_commit())
     }
 
