@@ -4,6 +4,7 @@ mod manage;
 mod models;
 
 pub use manage::Store;
+pub use models::{Done, Job};
 
 use osakarukan_core::Source;
 use osakarukan_core::engine::Engine;

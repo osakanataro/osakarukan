@@ -61,6 +61,18 @@ pub struct Extra {
     pub user: Vec<String>,
 }
 
+/// 読み込んだ変換モデル。読み込みには時間がかかるので、変換とは別のスレッドで行える。
+pub struct Model(Box<dyn Llm>);
+
+impl Model {
+    /// `threads`は推論に使うスレッド数。`tokenizer.json`が同じフォルダーに必要。
+    pub fn load(path: &Path, threads: u32) -> Result<Self> {
+        let mut model = open_model(path)?;
+        model.set_threads(threads);
+        Ok(Self(model))
+    }
+}
+
 /// かな漢字変換。LLMは必須、辞書は任意。
 pub struct Converter {
     model: Box<dyn Llm>,
@@ -82,11 +94,9 @@ impl Converter {
         })
     }
 
-    /// 辞書はそのままで、モデルだけを替える。読めなければ、今のモデルを使い続ける。
-    pub(crate) fn set_model(&mut self, model: &Path, threads: u32) -> Result<()> {
-        self.model = open_model(model)?;
-        self.set_threads(threads);
-        Ok(())
+    /// 辞書はそのままで、モデルだけを替える。
+    pub(crate) fn set_model(&mut self, model: Model) {
+        self.model = model.0;
     }
 
     pub fn set_beam(&mut self, beam: usize) {

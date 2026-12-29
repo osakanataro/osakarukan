@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use osakarukan_core::dictionary::Dictionary;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::file;
@@ -21,7 +21,7 @@ use osakarukan_ipc::{
     Answer, Learned, Manage, Page, Preferences, Report, Revision, Revisions, Status, Word,
 };
 
-use crate::models::{BUNDLED, Models};
+use crate::models::{BUNDLED, Done, Job, Models, Work};
 
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
@@ -126,6 +126,45 @@ impl Store {
             learning.set_enabled(self.settings.learning);
         }
         engine.set_tuning(self.tuning.as_ref().unwrap_or(&Tuning::default()));
+    }
+
+    /// 変換モデルを替える依頼なら、別のスレッドで行う仕事を返す。結果は`finish`に渡す。
+    ///
+    /// ほかの依頼なら`None`。`answer`で扱う。
+    pub fn job(&mut self, request: &Manage) -> Option<Result<Job, String>> {
+        let work = match request.clone() {
+            Manage::AddModel {
+                name,
+                model,
+                tokenizer,
+                moves,
+            } => Work::Add {
+                name,
+                model: model.into(),
+                tokenizer: tokenizer.map(PathBuf::from),
+                moves,
+            },
+            Manage::UseModel { name } => Work::Use(name),
+            Manage::RemoveModel { name } => Work::Remove(name),
+            _ => return None,
+        };
+        Some(self.models.plan(work).map_err(|error| error.to_string()))
+    }
+
+    /// `job`の結果を受け取り、モデルを替える。
+    pub fn finish(
+        &mut self,
+        engine: &mut Engine,
+        inputs: &mut HashMap<u64, Input>,
+        done: Done,
+    ) -> Answer {
+        for input in inputs.values_mut() {
+            input.drop_candidates_ahead();
+        }
+        self.models
+            .finish(engine, done)
+            .map(|()| Report::State(self.status(engine)))
+            .map_err(|error| error.to_string())
     }
 
     pub fn answer(
@@ -236,24 +275,8 @@ impl Store {
                 self.apply(engine);
                 Report::State(self.status(engine))
             }
-            Manage::AddModel {
-                name,
-                model,
-                tokenizer,
-                moves,
-            } => {
-                let tokenizer = tokenizer.as_deref().map(Path::new);
-                self.models
-                    .add(engine, &name, Path::new(&model), tokenizer, moves)?;
-                Report::State(self.status(engine))
-            }
-            Manage::UseModel { name } => {
-                self.models.select(engine, name.as_deref())?;
-                Report::State(self.status(engine))
-            }
-            Manage::RemoveModel { name } => {
-                self.models.remove(engine, &name)?;
-                Report::State(self.status(engine))
+            Manage::AddModel { .. } | Manage::UseModel { .. } | Manage::RemoveModel { .. } => {
+                bail!("変換モデルの依頼は`job`で扱う")
             }
             Manage::Export { skip } => {
                 let learning = engine.learning.as_ref().context(NO_LEARNING)?;

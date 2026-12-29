@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
-use osakarukan_host::{Store, answer, screen};
+use osakarukan_host::{Done, Store, answer, screen};
 use osakarukan_ipc::pipe::{For, Listener, is_trusted};
 use osakarukan_ipc::{Answer, Field, Glance, Manage, Reply, Request, read, write};
 
@@ -60,6 +60,8 @@ impl Options {
 enum Event {
     Request(u64, Request, Sender<Reply>),
     Manage(Manage, Sender<Answer>),
+    /// 変換モデルの読み込みが済んだ。
+    Loaded(Done, Sender<Answer>),
     Focus(u64, bool),
     Field(u64, Field),
     Near(Touched, Instant),
@@ -83,7 +85,7 @@ pub fn run() -> Result<()> {
         options.data,
         options.threads,
     )?;
-    convert(&mut engine, &mut store, &received)
+    convert(&mut engine, &mut store, &received, &events)
 }
 
 /// つながった相手ごとに、受け取るスレッドを始める。
@@ -106,12 +108,17 @@ fn serve(mut listener: Listener, events: &Sender<Event>) {
     });
 }
 
+fn tell(events: &Sender<Event>, event: Event) -> Result<()> {
+    let sent = events.send(event);
+    sent.map_err(|_| anyhow!("変換を行うスレッドが終わっています"))
+}
+
 fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
     let (reply, replies) = channel();
     let (answer, answers) = channel();
     let hint = |touched, pipe: &mut File| -> Result<()> {
         let since = Instant::now();
-        events.send(Event::Near(touched, since))?;
+        tell(events, Event::Near(touched, since))?;
         // この後に打つキーより先に届いたことだけを伝える
         Ok(write(pipe, &Reply::default())?)
     };
@@ -120,20 +127,20 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
             // 権限を絞ったアプリには、学習の一覧などを渡さない
             Request::Manage(_) if !is_trusted(&pipe) => bail!("許可していない依頼です"),
             Request::Manage(request) => {
-                events.send(Event::Manage(request, answer.clone()))?;
+                tell(events, Event::Manage(request, answer.clone()))?;
                 write(&mut pipe, &answers.recv()?)?;
                 continue;
             }
             // 返事をしない。DLLは待たない
             Request::Focus(focused) => {
-                events.send(Event::Focus(id, focused))?;
+                tell(events, Event::Focus(id, focused))?;
                 continue;
             }
             Request::Near { .. } | Request::Follow(_) | Request::Watch if !is_trusted(&pipe) => {
                 bail!("許可していない依頼です")
             }
             Request::Field(field) => {
-                events.send(Event::Field(id, field))?;
+                tell(events, Event::Field(id, field))?;
                 continue;
             }
             Request::Near { key, near } => {
@@ -146,7 +153,7 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
             }
             Request::Watch => {
                 let (glance, glances) = channel();
-                events.send(Event::Watch(glance))?;
+                tell(events, Event::Watch(glance))?;
                 drop((reply, answer));
                 for glance in glances {
                     write(&mut pipe, &glance)?;
@@ -155,7 +162,7 @@ fn receive(id: u64, mut pipe: File, events: &Sender<Event>) -> Result<()> {
             }
             request => request,
         };
-        events.send(Event::Request(id, request, reply.clone()))?;
+        tell(events, Event::Request(id, request, reply.clone()))?;
         write(&mut pipe, &replies.recv()?)?;
     }
 }
@@ -166,7 +173,12 @@ fn limit_following(engine: &mut Engine, store: &Store) {
 }
 
 /// すべてのアプリの依頼を、1つのエンジンで順に処理する。
-fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> Result<()> {
+fn convert(
+    engine: &mut Engine,
+    store: &mut Store,
+    events: &Receiver<Event>,
+    loaded: &Sender<Event>,
+) -> Result<()> {
     let mut inputs: HashMap<u64, Input> = HashMap::new();
     let mut watchers = Watchers::new(store.keyboard());
     let mut hints = Hints::default();
@@ -215,6 +227,21 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 }
             }
             Ok(Event::Manage(request, answer)) => {
+                if let Some(job) = store.job(&request) {
+                    match job {
+                        // 読み込みを待つ間も、ほかのアプリで入力できるようにする
+                        Ok(job) => {
+                            let loaded = loaded.clone();
+                            std::thread::spawn(move || {
+                                let _ = loaded.send(Event::Loaded(job.run(), answer));
+                            });
+                        }
+                        Err(error) => {
+                            let _ = answer.send(Err(error));
+                        }
+                    }
+                    continue;
+                }
                 let had_keyboard = store.keyboard();
                 let _ = answer.send(store.answer(engine, &mut inputs, request));
                 limit_following(engine, store);
@@ -222,6 +249,9 @@ fn convert(engine: &mut Engine, store: &mut Store, events: &Receiver<Event>) -> 
                 if store.keyboard() && !had_keyboard {
                     start_keyboard();
                 }
+            }
+            Ok(Event::Loaded(done, answer)) => {
+                let _ = answer.send(store.finish(engine, &mut inputs, done));
             }
             Ok(Event::Focus(id, focused)) => {
                 let screen = inputs

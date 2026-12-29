@@ -1,7 +1,6 @@
 //! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
 
 use std::cell::RefCell;
-use std::path::Path;
 
 use anyhow::Result;
 use karukan_engine::RomajiConverter;
@@ -14,7 +13,7 @@ use crate::sentence::{self, Segment, Sentences};
 use crate::touch::{self, Near};
 use crate::tuning::{Slips, Tuning};
 use crate::user_dictionary::UserDictionary;
-use crate::{Candidate, Converter, MAX_READING, Source, reading};
+use crate::{Candidate, Converter, MAX_READING, Model, Source, reading};
 
 /// 長い読みを分けて変換した1つ分。
 struct Part {
@@ -54,10 +53,9 @@ impl Engine {
     }
 
     /// 変換に使うモデルを替える。読めなければ、今のモデルを使い続ける。
-    pub fn set_model(&mut self, model: &Path, threads: u32) -> Result<()> {
-        self.converter.set_model(model, threads)?;
+    pub fn set_model(&mut self, model: Model) {
+        self.converter.set_model(model);
         self.parts.borrow_mut().clear();
-        Ok(())
     }
 
     pub fn is_prediction_enabled(&self) -> bool {

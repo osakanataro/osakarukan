@@ -4,12 +4,12 @@
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use osakarukan_core::Converter;
 use osakarukan_core::engine::Engine;
-use osakarukan_core::file;
+use osakarukan_core::{Converter, Model, file};
 
 const MODEL: &str = "model.gguf";
 const TOKENIZER: &str = "tokenizer.json";
@@ -32,6 +32,8 @@ pub struct Models {
     current: Option<String>,
     /// 選んであるのに読めず、同梱のモデルで代わりをしているモデルの名前。
     failed: Option<String>,
+    /// `Job`の結果を待っている。
+    is_busy: bool,
 }
 
 impl Models {
@@ -49,6 +51,7 @@ impl Models {
             threads,
             current: None,
             failed: None,
+            is_busy: false,
         };
         let _ = fs::remove_dir_all(models.folder.join(ADDING));
         let chosen = fs::read_to_string(&models.choice).ok();
@@ -94,24 +97,143 @@ impl Models {
         self.folder.join(name).join(MODEL)
     }
 
-    /// ファイルを写し、変換できることを確かめてから、使い始める。
-    ///
-    /// `tokenizer`がなければ、モデルと同じフォルダーのもの、それもなければ同梱のものを使う。
-    /// `moves`なら、写さずに移す。
-    pub fn add(
+    /// モデルを替える依頼を受け付ける。`Job::run`の結果を`finish`に渡すまで、次の依頼は断る。
+    pub fn plan(&mut self, mut work: Work) -> Result<Job> {
+        ensure!(
+            !self.is_busy,
+            "ほかの変換モデルを読み込んでいます。終わってから、もう一度行ってください"
+        );
+        let usable = "モデルの名前が使えません";
+        let load = match &mut work {
+            Work::Add { name, .. } => {
+                *name = clean(name);
+                ensure!(is_name(name), usable);
+                ensure!(
+                    !self.folder.join(&*name).exists(),
+                    "同じ名前のモデルが、すでにあります"
+                );
+                Some(self.path(name))
+            }
+            Work::Use(Some(name)) => {
+                ensure!(is_name(name), usable);
+                (self.current() != Some(name)).then(|| self.path(name))
+            }
+            Work::Use(None) => self.current.as_ref().map(|_| self.bundled.clone()),
+            Work::Remove(name) => {
+                ensure!(is_name(name), usable);
+                // 使っていれば、同梱のモデルに戻す
+                (self.current() == Some(name)).then(|| self.bundled.clone())
+            }
+        };
+        self.is_busy = true;
+        Ok(Job {
+            work,
+            load,
+            bundled: self.bundled.clone(),
+            folder: self.folder.clone(),
+            threads: self.threads,
+        })
+    }
+
+    /// 読み込んだモデルを使い始める。読めていなければ、今のモデルを使い続ける。
+    pub fn finish(&mut self, engine: &mut Engine, done: Done) -> Result<()> {
+        self.is_busy = false;
+        let model = done.model?;
+        match done.work {
+            Work::Add { name, .. } => self.choose(engine, Some(name), model),
+            Work::Use(name) => self.choose(engine, name, model),
+            Work::Remove(name) => {
+                // 読めずに代わりをしているときも、選んだ記録を消す
+                if self.current() == Some(&name) || self.failed.as_ref() == Some(&name) {
+                    self.choose(engine, None, model)?;
+                }
+                fs::remove_dir_all(self.folder.join(name)).context("モデルを削除できません")
+            }
+        }
+    }
+
+    fn choose(
         &mut self,
         engine: &mut Engine,
-        name: &str,
-        model: &Path,
-        tokenizer: Option<&Path>,
-        moves: bool,
+        name: Option<String>,
+        model: Option<Model>,
     ) -> Result<()> {
-        let name = clean(name);
-        ensure!(is_name(&name), "モデルの名前が使えません");
-        ensure!(
-            !self.folder.join(&name).exists(),
-            "同じ名前のモデルが、すでにあります"
-        );
+        if let Some(model) = model {
+            engine.set_model(model);
+            self.current = name.clone();
+        }
+        self.failed = None;
+        match name {
+            Some(name) => file::replace(&self.choice, &[name.as_bytes()]),
+            None => match fs::remove_file(&self.choice) {
+                Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
+                _ => Ok(()),
+            },
+        }
+        .context("選んだモデルを保存できません")
+    }
+}
+
+/// モデルを替える依頼の中身。
+pub enum Work {
+    /// ファイルを写し、変換できることを確かめてから、使い始める。
+    Add {
+        name: String,
+        model: PathBuf,
+        /// なければ、モデルと同じフォルダーのもの、それもなければ同梱のものを使う。
+        tokenizer: Option<PathBuf>,
+        /// 写さずに移す。
+        moves: bool,
+    },
+    /// 使うモデルを替える。`None`は同梱のモデル。
+    Use(Option<String>),
+    /// 追加したモデルを消す。使っていれば、同梱のモデルに戻す。
+    Remove(String),
+}
+
+/// モデルを替えるときの、時間のかかる部分。
+///
+/// キーを処理するスレッドで行うと、その間、すべてのアプリの入力が止まる。
+pub struct Job {
+    work: Work,
+    /// 読み込むモデル。替えなくてよければ`None`。
+    load: Option<PathBuf>,
+    bundled: PathBuf,
+    folder: PathBuf,
+    threads: u32,
+}
+
+/// `Job`の結果。`Store::finish`に渡す。
+pub struct Done {
+    work: Work,
+    model: Result<Option<Model>>,
+}
+
+impl Job {
+    pub fn run(self) -> Done {
+        // 異常が起きても結果を返さないと、次の依頼を受けられなくなる
+        let model = catch_unwind(AssertUnwindSafe(|| self.load()));
+        Done {
+            work: self.work,
+            model: model.unwrap_or_else(|_| bail!("モデルを読み込めません")),
+        }
+    }
+
+    fn load(&self) -> Result<Option<Model>> {
+        if let Work::Add {
+            name,
+            model,
+            tokenizer,
+            moves,
+        } = &self.work
+        {
+            self.add(name, model, tokenizer.as_deref(), *moves)?;
+        }
+        let load = |path| Model::load(path, self.threads).context("モデルを読み込めません");
+        self.load.as_deref().map(load).transpose()
+    }
+
+    fn add(&self, name: &str, model: &Path, tokenizer: Option<&Path>, moves: bool) -> Result<()> {
         let mut head = [0; 4];
         let mut file = File::open(model).context("モデルのファイルを読めません")?;
         let is_gguf = file.read_exact(&mut head).is_ok() && head == *b"GGUF";
@@ -130,47 +252,12 @@ impl Models {
         let result = put(model, &tokenizer, &adding, moves)
             .and_then(|()| check(&adding.join(MODEL)))
             .and_then(|()| {
-                fs::rename(&adding, self.folder.join(&name)).context("モデルを保存できません")
+                fs::rename(&adding, self.folder.join(name)).context("モデルを保存できません")
             });
         if result.is_err() {
             let _ = fs::remove_dir_all(&adding);
         }
-        result?;
-        self.select(engine, Some(&name))
-    }
-
-    /// 使うモデルを替える。`None`は同梱のモデル。読めなければ、今のモデルを使い続ける。
-    pub fn select(&mut self, engine: &mut Engine, name: Option<&str>) -> Result<()> {
-        if self.current() != name {
-            let path = match name {
-                Some(name) if is_name(name) => self.path(name),
-                Some(_) => bail!("モデルの名前が使えません"),
-                None => self.bundled.clone(),
-            };
-            engine
-                .set_model(&path, self.threads)
-                .context("モデルを読み込めません")?;
-            self.current = name.map(String::from);
-        }
-        self.failed = None;
-        match name {
-            Some(name) => file::replace(&self.choice, &[name.as_bytes()]),
-            None => match fs::remove_file(&self.choice) {
-                Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
-                _ => Ok(()),
-            },
-        }
-        .context("選んだモデルを保存できません")
-    }
-
-    /// 追加したモデルを消す。使っていれば、先に同梱のモデルに戻す。
-    pub fn remove(&mut self, engine: &mut Engine, name: &str) -> Result<()> {
-        ensure!(is_name(name), "モデルの名前が使えません");
-        // 読めずに代わりをしているときも、選んだ記録を消す
-        if self.current() == Some(name) || self.failed.as_deref() == Some(name) {
-            self.select(engine, None)?;
-        }
-        fs::remove_dir_all(self.folder.join(name)).context("モデルを削除できません")
+        result
     }
 }
 
@@ -246,33 +333,44 @@ mod tests {
         let (mut models, mut engine) = open();
         assert_eq!((models.current(), models.has_failed()), (None, false));
 
+        let run = |models: &mut Models, engine: &mut Engine, work| -> Result<()> {
+            let done = models.plan(work)?.run();
+            models.finish(engine, done)
+        };
+        let add = |name: &str, model: &Path, moves| Work::Add {
+            name: name.into(),
+            model: model.into(),
+            tokenizer: None,
+            moves,
+        };
+        let switch = |name: Option<&str>| Work::Use(name.map(String::from));
+        let remove = |name: &str| Work::Remove(name.into());
+
         let wrong = data.path().join("wrong.gguf");
         for text in ["GGUF himitsu", "text"] {
             fs::write(&wrong, text).unwrap();
-            assert!(
-                models
-                    .add(&mut engine, "wrong", &wrong, None, false)
-                    .is_err()
-            );
+            assert!(run(&mut models, &mut engine, add("wrong", &wrong, false)).is_err());
         }
         assert!(models.list().is_empty() && !models.folder.join(ADDING).exists());
 
         // 組のファイルが隣になければ、同梱のものを使う
         let mine = data.path().join("mine.gguf");
         fs::copy(&bundled, &mine).unwrap();
-        models.add(&mut engine, "mine", &mine, None, true).unwrap();
+        run(&mut models, &mut engine, add("mine", &mine, true)).unwrap();
         assert!(!mine.exists());
         assert_eq!(models.current(), Some("mine"));
         assert_eq!(engine.convert("がっこう", "").unwrap()[0].surface, "学校");
-        assert!(
-            models
-                .add(&mut engine, "mine", &bundled, None, false)
-                .is_err()
-        );
-        models.select(&mut engine, None).unwrap();
-        assert!(models.select(&mut engine, Some("none")).is_err());
+        assert!(run(&mut models, &mut engine, add("mine", &bundled, false)).is_err());
+        run(&mut models, &mut engine, switch(None)).unwrap();
+        assert!(run(&mut models, &mut engine, switch(Some("none"))).is_err());
         assert_eq!(models.current(), None);
-        models.select(&mut engine, Some("mine")).unwrap();
+        // 読み込んでいる間も今のモデルで変換でき、次の依頼は断る
+        let job = models.plan(switch(Some("mine"))).unwrap();
+        assert!(models.plan(switch(None)).is_err());
+        assert_eq!(engine.convert("がっこう", "").unwrap()[0].surface, "学校");
+        assert_eq!(models.current(), None);
+        models.finish(&mut engine, job.run()).unwrap();
+        assert_eq!(models.current(), Some("mine"));
         drop((models, engine));
 
         let (models, engine) = open();
@@ -282,14 +380,12 @@ mod tests {
         let (mut models, mut engine) = open();
         assert_eq!((models.current(), models.has_failed()), (None, true));
         assert_eq!(engine.convert("がっこう", "").unwrap()[0].surface, "学校");
-        models.remove(&mut engine, "mine").unwrap();
+        run(&mut models, &mut engine, remove("mine")).unwrap();
         assert!(models.list().is_empty() && !models.has_failed());
 
         // 使っている最中のモデルも消せる
-        models
-            .add(&mut engine, "mine", &bundled, None, false)
-            .unwrap();
-        models.remove(&mut engine, "mine").unwrap();
+        run(&mut models, &mut engine, add("mine", &bundled, false)).unwrap();
+        run(&mut models, &mut engine, remove("mine")).unwrap();
         assert_eq!((models.current(), models.list().len()), (None, 0));
         assert!(!models.folder.join("mine").exists());
     }

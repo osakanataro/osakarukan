@@ -122,7 +122,7 @@ class SettingsActivity : Activity() {
                 useTuning("", "調整ファイルを外しました")
             }
         }
-        note("\n変換モデルは、漢字に変換するためのデータです。jinenのモデル（.gguf）を追加して、切り替えられます。大きいモデルは、変換が遅くなります。")
+        note("\n変換モデルは、漢字に変換するためのデータです。jinenのモデル（.gguf）を追加して、切り替えられます。大きいモデルは、変換が遅くなります。\n信頼できる配布元のファイルだけを追加してください。細工されたファイルを読み込むと、害を受けるおそれがあります。")
         model = note("")
         useModel = button("変換モデルを切り替える...", ::chooseModel)
         addModel = button("変換モデルを追加する...") {
@@ -355,7 +355,7 @@ class SettingsActivity : Activity() {
     private fun changeModel(request: String, done: String) {
         enable(false)
         message.text = "変換モデルを読み込んでいます"
-        Host.manage(request) { result ->
+        Host.changeModel(request) { result ->
             show(result)
             enableAgain(result.isFailure)
             if (result.isSuccess) say(done)

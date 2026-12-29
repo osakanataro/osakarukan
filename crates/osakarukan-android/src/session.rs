@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
-use osakarukan_host::{Store, answer};
-use osakarukan_ipc::Request;
+use osakarukan_host::{Done, Job, Store, answer};
+use osakarukan_ipc::{Answer, Request};
 
 /// Androidでは同時に入力できる場所が1つなので、入力の状態も1つ。
 const INPUT: u64 = 0;
@@ -16,6 +16,14 @@ pub struct Session {
     inputs: HashMap<u64, Input>,
     /// 今の入力欄が、学習を望んでいない。
     private: bool,
+}
+
+/// 依頼の結果。
+pub enum Started {
+    /// 返事のJSON。
+    Reply(String),
+    /// 時間のかかる仕事。結果を`Session::finish`に渡すと、返事になる。
+    Job(Job),
 }
 
 impl Session {
@@ -31,9 +39,17 @@ impl Session {
     }
 
     /// `Request`のJSONを受け取り、`Reply`か、設定の依頼なら`Answer`のJSONを返す。
-    pub fn request(&mut self, request: &str) -> Result<String> {
+    pub fn request(&mut self, request: &str) -> Result<Started> {
         let reply = match serde_json::from_str(request)? {
             Request::Manage(request) => {
+                match self.store.job(&request) {
+                    Some(Ok(job)) => return Ok(Started::Job(job)),
+                    Some(Err(error)) => {
+                        let answer = Answer::Err(error);
+                        return Ok(Started::Reply(serde_json::to_string(&answer)?));
+                    }
+                    None => {}
+                }
                 let answer = self
                     .store
                     .answer(&mut self.engine, &mut self.inputs, request);
@@ -48,7 +64,13 @@ impl Session {
                 serde_json::to_string(&answer(&mut self.engine, input, &request, marks))
             }
         };
-        Ok(reply?)
+        Ok(Started::Reply(reply?))
+    }
+
+    /// 済んだ仕事の結果を受け取り、`Answer`のJSONを返す。
+    pub fn finish(&mut self, done: Done) -> Result<String> {
+        let answer = self.store.finish(&mut self.engine, &mut self.inputs, done);
+        Ok(serde_json::to_string(&answer)?)
     }
 
     pub fn set_private(&mut self, private: bool) {

@@ -20,6 +20,9 @@ internal object Host {
     private const val AHEAD_AFTER = 100L
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+
+    /** 変換モデルを読み込むスレッド。その間も、[worker]でキーの合間の仕事ができる。 */
+    private val loader: ExecutorService = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val save = Runnable { worker.execute(Engine::save) }
     private val ahead = Runnable { worker.execute(Engine::prepareCandidates) }
@@ -97,9 +100,14 @@ internal object Host {
         if (state == State.READY) save.run()
     }
 
-    /** 設定の依頼。返事は、画面のスレッドで[done]に渡す。 */
-    fun manage(message: String, done: (Result<org.json.JSONObject>) -> Unit) {
-        worker.execute {
+    /** 設定の依頼。返事は、画面のスレッドで[done]に渡す。変換モデルを替える依頼は[changeModel]で送る。 */
+    fun manage(message: String, done: (Result<org.json.JSONObject>) -> Unit) = manage(worker, message, done)
+
+    /** 変換モデルを替える依頼。 */
+    fun changeModel(message: String, done: (Result<org.json.JSONObject>) -> Unit) = manage(loader, message, done)
+
+    private fun manage(on: ExecutorService, message: String, done: (Result<org.json.JSONObject>) -> Unit) {
+        on.execute {
             val answer = request(message)?.let(Protocol::answer)
                 ?: Result.failure(IllegalStateException("変換エンジンを使えません"))
             main.post { done(answer) }

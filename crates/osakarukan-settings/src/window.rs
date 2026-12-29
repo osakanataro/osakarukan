@@ -839,6 +839,15 @@ impl Window {
         let Some(path) = self.choose_file(Kind::Model) else {
             return;
         };
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let question = format!(
+            "「{file}」を、変換モデルとして追加しますか？\n\n\
+             信頼できる配布元のファイルだけを追加してください。\n\
+             細工されたファイルを読み込むと、このPCが害を受けるおそれがあります。"
+        );
+        if !self.confirm(&question) {
+            return;
+        }
         let name = path.file_stem().unwrap_or_default();
         let request = Manage::AddModel {
             name: name.to_string_lossy().into_owned(),

@@ -13,7 +13,7 @@ use jni::JNIEnv;
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jint, jstring};
 
-pub use session::Session;
+pub use session::{Session, Started};
 
 /// アプリのプロセスに1つだけ置く。
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -67,6 +67,17 @@ extern "system" fn Java_osakarukan_ime_Engine_open(
     slot.is_some().into()
 }
 
+fn answer(request: &str) -> Option<String> {
+    match with_session(|session| session.request(request))?.ok()? {
+        Started::Reply(reply) => Some(reply),
+        Started::Job(job) => {
+            // モデルを読み込む間も、ほかのスレッドがキーを処理できるように、エンジンを放しておく
+            let done = job.run();
+            with_session(|session| session.finish(done))?.ok()
+        }
+    }
+}
+
 /// 依頼を処理して返事を返す。処理できなければ`null`。
 #[unsafe(no_mangle)]
 extern "system" fn Java_osakarukan_ime_Engine_request(
@@ -78,8 +89,7 @@ extern "system" fn Java_osakarukan_ime_Engine_request(
         .get_string(&request)
         .map(String::from)
         .ok()
-        .and_then(|request| with_session(|session| session.request(&request)))
-        .and_then(Result::ok)
+        .and_then(|request| answer(&request))
         .and_then(|reply| env.new_string(reply).ok());
     reply.map_or(std::ptr::null_mut(), |reply| reply.into_raw())
 }

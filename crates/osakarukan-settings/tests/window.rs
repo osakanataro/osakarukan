@@ -169,6 +169,7 @@ impl Screen {
     fn add_model(&self, path: &Path, is_done: impl Fn(&str) -> bool) {
         unsafe { PostMessageW(Some(self.item(114)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
         self.answer_file(path, None);
+        self.answer_question(true);
         wait("モデルの追加が終わらない", || {
             is_done(&self.message()).then_some(())
         });
@@ -202,15 +203,24 @@ impl Screen {
     fn click_and_answer(&self, id: i32, yes: bool) {
         assert!(self.is_enabled(id));
         unsafe { PostMessageW(Some(self.item(id)), BM_CLICK, WPARAM(0), LPARAM(0)).unwrap() };
-        let question = wait("確認が出ない", || find(self.process, w!("#32770")));
+        self.answer_question(yes);
+        // 操作が終わるまで待つ
+        unsafe { SendMessageW(self.main, WM_NULL, None, None) };
+    }
+
+    /// 確認の画面に、`yes`か「いいえ」で答える。ファイルを選ぶ画面には答えない。
+    fn answer_question(&self, yes: bool) {
         let answer = if yes { IDYES } else { IDNO };
+        let question = wait("確認が出ない", || {
+            let found = find(self.process, w!("#32770"))?;
+            let button = unsafe { GetDlgItem(Some(found), answer.0) };
+            button.is_ok().then_some(found)
+        });
         let command = WPARAM(answer.0 as usize);
         unsafe { PostMessageW(Some(question), WM_COMMAND, command, LPARAM(0)).unwrap() };
         wait("確認が閉じない", || {
             find(self.process, w!("#32770")).is_none().then_some(())
         });
-        // 操作が終わるまで待つ
-        unsafe { SendMessageW(self.main, WM_NULL, None, None) };
     }
 
     fn save(&self, name: &str) {
