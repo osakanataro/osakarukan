@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use osakarukan_core::engine::Engine;
@@ -9,6 +10,9 @@ use osakarukan_ipc::{Answer, Request};
 
 /// Androidでは同時に入力できる場所が1つなので、入力の状態も1つ。
 const INPUT: u64 = 0;
+
+/// 1つの依頼で変換を待つ上限。画面のスレッドを5秒止めると、応答していないとみなされる。
+const LIMIT: Duration = Duration::from_secs(3);
 
 pub struct Session {
     engine: Engine,
@@ -61,7 +65,10 @@ impl Session {
                     .inputs
                     .get_mut(&INPUT)
                     .context("入力の状態がありません")?;
-                serde_json::to_string(&answer(&mut self.engine, input, &request, marks))
+                self.engine.limit(Some(LIMIT));
+                let reply = answer(&mut self.engine, input, &request, marks);
+                self.engine.limit(None);
+                serde_json::to_string(&reply)
             }
         };
         Ok(Started::Reply(reply?))
@@ -83,16 +90,17 @@ impl Session {
         }
     }
 
-    /// `suggests`なら、入力の途中で候補に出す変換も済ませる。
-    pub fn prepare(&mut self, suggests: bool) {
-        for input in self.inputs.values_mut() {
-            // 進めておけなくても、変換キーを押したときに変換する
-            let _ = if suggests {
+    /// 変換を少し進める。`suggests`なら、入力の途中で候補に出す変換を進める。続きがあれば`false`。
+    pub fn prepare(&mut self, suggests: bool) -> bool {
+        self.inputs.values_mut().all(|input| {
+            let done = if suggests {
                 input.prepare_suggestion(&self.engine)
             } else {
                 input.prepare(&self.engine)
             };
-        }
+            // 進めておけなくても、変換キーを押したときに変換する
+            done.unwrap_or(true)
+        })
     }
 
     /// 変換した後に手が空いたら、候補を求めておく。

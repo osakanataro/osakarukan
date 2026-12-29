@@ -6,6 +6,7 @@ import android.os.Looper
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** 変換エンジンの読み込みと、裏で行う仕事。アプリのプロセスに1つ。 */
 internal object Host {
@@ -71,10 +72,18 @@ internal object Host {
     /** 使えなければ`null`。異常が起きた後は、次の[load]で読み込み直す。 */
     fun request(message: String): String? {
         if (state != State.READY) return null
-        val reply = Engine.request(message)
+        asking.incrementAndGet()
+        val reply = try {
+            Engine.request(message)
+        } finally {
+            asking.decrementAndGet()
+        }
         if (reply == null) state = State.FAILED
         return reply
     }
+
+    /** エンジンの返事を待っている依頼の数。合間の仕事は、これがなくなるまで続きをしない。 */
+    private val asking = AtomicInteger()
 
     /** 最後のキーの番号。 */
     @Volatile
@@ -86,7 +95,9 @@ internal object Host {
         latest = key
         worker.execute {
             // 続けて打っている間は、古い読みの変換で次のキーを待たせない
-            if (key == latest) Engine.prepare(suggest != null)
+            while (key == latest && !Engine.prepare(suggest != null)) {
+                while (asking.get() > 0) Thread.sleep(1)
+            }
             if (suggest != null) main.post { if (key == latest) suggest() }
         }
         main.removeCallbacks(ahead)

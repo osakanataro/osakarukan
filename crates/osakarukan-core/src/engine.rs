@@ -1,6 +1,7 @@
 //! 変換、学習、ユーザー辞書、予測をまとめた、OSごとの層から使う窓口。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use karukan_engine::RomajiConverter;
@@ -14,6 +15,32 @@ use crate::touch::{self, Near};
 use crate::tuning::{Slips, Tuning};
 use crate::user_dictionary::UserDictionary;
 use crate::{Candidate, Converter, MAX_READING, Model, Source, reading};
+
+/// キーの合間の変換を、一度に続ける時間。この間に来たキーは待たされる。
+const SLICE: Duration = Duration::from_millis(100);
+/// 終わらない変換を、続きから進める回数。CPUが重いときに、進まないまま使い続けない。
+const SLICES: usize = 20;
+/// キーの合間の変換が、決めた時間からこれだけ遅れたら、CPUが重いと考える。推論の1回は途中で止められない。
+const TOO_LATE: Duration = Duration::from_millis(400);
+/// CPUが重いときに、キーの合間の変換を休む時間。
+const REST: Duration = Duration::from_secs(2);
+
+/// 少しずつ進めている、キーの合間の変換。
+#[derive(Default)]
+struct Sliced {
+    key: (String, String),
+    tries: usize,
+    /// 変換を何度か呼ぶ文の、済んだ分。
+    done: Vec<Part>,
+}
+
+/// キーの合間の変換を、少し進めた結果。
+pub(crate) enum Progress<T> {
+    Done(T),
+    /// 続きがある。同じことをもう一度頼むと、続きから進む。
+    More,
+    GaveUp,
+}
 
 /// 長い読みを分けて変換した1つ分。
 struct Part {
@@ -34,6 +61,14 @@ pub struct Engine {
     slips: Slips,
     /// 長い読みの、すでに変換した部分。打つたびに、初めから変換し直さないようにする。
     parts: RefCell<Vec<Part>>,
+    /// 変換を待つ期限。過ぎたら、LLMを使わずに辞書とかなで済ませる。
+    deadline: Cell<Option<Instant>>,
+    /// 期限に間に合わなかった変換があった。
+    late: Cell<bool>,
+    sliced: RefCell<Sliced>,
+    is_slicing: Cell<bool>,
+    /// この時刻まで、キーの合間の変換を休む。
+    rest: Cell<Option<Instant>>,
 }
 
 impl Engine {
@@ -49,13 +84,87 @@ impl Engine {
             following: false,
             slips: Slips::default(),
             parts: RefCell::default(),
+            deadline: Cell::default(),
+            late: Cell::default(),
+            sliced: RefCell::default(),
+            is_slicing: Cell::default(),
+            rest: Cell::default(),
         }
+    }
+
+    /// これから処理する依頼で、変換を待つ時間の上限を決める。初期状態では、終わるまで待つ。
+    ///
+    /// CPUが重いときも、アプリが待つのをやめる前に返事をするため。
+    pub fn limit(&self, time: Option<Duration>) {
+        self.deadline.set(time.map(|time| Instant::now() + time));
+        self.late.set(false);
+        self.sliced.borrow_mut().tries = 0;
+    }
+
+    fn is_past(&self) -> bool {
+        let deadline = self.deadline.get();
+        deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// キーの合間に、`time`の間だけ`run`を行う。変換が間に合わないか、休んでいれば`None`。
+    pub(crate) fn within<T>(
+        &self,
+        time: Duration,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<Option<T>> {
+        let begun = Instant::now();
+        if self.rest.get().is_some_and(|until| begun < until) {
+            return Ok(None);
+        }
+        let deadline = self.deadline.replace(Some(begun + time));
+        let late = self.late.replace(false);
+        let result = run();
+        if begun.elapsed() > time + TOO_LATE {
+            self.rest.set(Some(Instant::now() + REST));
+        }
+        self.deadline.set(deadline);
+        let is_late = self.late.replace(late);
+        let done = result?;
+        Ok((!is_late).then_some(done))
+    }
+
+    /// `reading`の変換を少し進める。終わるまで繰り返し呼ぶ。
+    pub(crate) fn advance<T>(
+        &self,
+        reading: &str,
+        context: &str,
+        run: impl FnOnce() -> Result<T>,
+    ) -> Result<Progress<T>> {
+        {
+            let mut sliced = self.sliced.borrow_mut();
+            if sliced.key.0 != reading || sliced.key.1 != context {
+                *sliced = Sliced::default();
+                sliced.key = (reading.into(), context.into());
+            }
+            if sliced.tries >= SLICES {
+                sliced.done.clear();
+                return Ok(Progress::GaveUp);
+            }
+            sliced.tries += 1;
+        }
+        self.is_slicing.set(true);
+        let result = self.within(SLICE, run);
+        self.is_slicing.set(false);
+        Ok(match result? {
+            Some(done) => {
+                // 入力した文字を、要る間だけ持つ
+                *self.sliced.borrow_mut() = Sliced::default();
+                Progress::Done(done)
+            }
+            None => Progress::More,
+        })
     }
 
     /// 変換に使うモデルを替える。読めなければ、今のモデルを使い続ける。
     pub fn set_model(&mut self, model: Model) {
         self.converter.set_model(model);
         self.parts.borrow_mut().clear();
+        *self.sliced.borrow_mut() = Sliced::default();
     }
 
     pub fn is_prediction_enabled(&self) -> bool {
@@ -120,30 +229,48 @@ impl Engine {
     }
 
     /// LLMの最善の変換。分けて変換する長さちょうどの読みは、結果を覚えて使い回す。
-    fn best(&self, reading: &str, context: &str) -> Result<String> {
+    ///
+    /// 期限に間に合わなければ、辞書の語か、読みのまま返す。
+    pub(crate) fn best(&self, reading: &str, context: &str) -> Result<String> {
         const KEPT: usize = 32;
+        let find = |parts: &[Part]| {
+            let mut parts = parts.iter();
+            let found = parts.find(|part| part.reading == reading && part.context == context);
+            found.map(|part| part.surface.clone())
+        };
         let is_part = reading.chars().count() == MAX_READING;
-        if is_part {
-            let parts = self.parts.borrow();
-            let found = parts
-                .iter()
-                .find(|part| part.reading == reading && part.context == context);
-            if let Some(part) = found {
-                return Ok(part.surface.clone());
-            }
+        let mut known = is_part.then(|| find(&self.parts.borrow())).flatten();
+        if known.is_none() {
+            known = find(&self.sliced.borrow().done);
         }
-        let best = self.converter.best(reading, context, None)?;
+        if let Some(surface) = known {
+            return Ok(surface);
+        }
+        let mut best = None;
+        if !self.is_past() {
+            best = self.converter.best(reading, context, self.deadline.get())?;
+        }
+        if best.is_none() && self.is_past() {
+            self.late.set(true);
+            let dictionary = self.converter.system_dictionary();
+            let hit = dictionary.and_then(|dictionary| dictionary.exact(reading));
+            let word = hit.and_then(|hit| hit.words().next().map(|word| word.surface.to_string()));
+            return Ok(word.unwrap_or_else(|| reading.to_string()));
+        }
         let surface = best.unwrap_or_else(|| reading.to_string());
+        let part = || Part {
+            reading: reading.into(),
+            context: context.into(),
+            surface: surface.clone(),
+        };
         if is_part {
             let mut parts = self.parts.borrow_mut();
             if parts.len() == KEPT {
                 parts.remove(0);
             }
-            parts.push(Part {
-                reading: reading.into(),
-                context: context.into(),
-                surface: surface.clone(),
-            });
+            parts.push(part());
+        } else if self.is_slicing.get() {
+            self.sliced.borrow_mut().done.push(part());
         }
         Ok(surface)
     }
@@ -165,7 +292,11 @@ impl Engine {
             Some(&segment.surface),
             &extra,
             &dictionary,
+            self.deadline.get(),
         )?;
+        if self.is_past() {
+            self.late.set(true);
+        }
         Ok(sentence::add_symbols(segment, found))
     }
 
@@ -232,7 +363,12 @@ impl Engine {
                 // 長すぎる読みは、LLMでは比べられない
                 let is_short = |reading: &&String| reading.chars().count() <= MAX_READING;
                 for reading in readings.iter().filter(is_short) {
-                    if self.converter.best(reading, context, None)?.as_deref() == Some(text) {
+                    if self
+                        .converter
+                        .best(reading, context, self.deadline.get())?
+                        .as_deref()
+                        == Some(text)
+                    {
                         known = Some(reading.clone());
                         break;
                     }

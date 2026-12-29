@@ -124,6 +124,7 @@ impl Converter {
     }
 
     /// 候補の一覧。`shown`は表示済みの先頭候補で、そのまま先頭に保つ。
+    /// `deadline`に間に合わなければ、LLMの候補は入らない。
     pub fn candidates(
         &self,
         reading: &str,
@@ -131,6 +132,7 @@ impl Converter {
         shown: Option<&str>,
         extra: &Extra,
         dictionary: &[String],
+        deadline: Option<Instant>,
     ) -> Result<Vec<Candidate>> {
         if reading.is_empty() {
             return Ok(Vec::new());
@@ -139,7 +141,7 @@ impl Converter {
         if reading.chars().count() <= MAX_READING {
             let found = self
                 .model
-                .convert(reading, end_of(context), self.beam, None)?;
+                .convert(reading, end_of(context), self.beam, deadline)?;
             llm = found.unwrap_or_default();
         }
         llm.retain(|surface| !adds_brackets(reading, surface));

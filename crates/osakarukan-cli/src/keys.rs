@@ -70,7 +70,7 @@ fn press_word(engine: &mut Engine, input: &mut Input, text: &mut String, word: &
             }
         }
         slowest = slowest.max(crate::ms(started));
-        input.prepare(engine)?;
+        while !input.prepare(engine)? {}
         commit += &response.commit;
         *text += &response.commit;
         passed |= !response.consumed;

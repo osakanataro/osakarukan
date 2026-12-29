@@ -18,9 +18,13 @@ internal object Engine {
     @JvmStatic
     external fun setPrivate(private: Boolean)
 
-    /** キーの合間に、次の変換を進めておく。[suggests]なら、[Protocol.SUGGEST]で出す変換も済ませる。 */
+    /**
+     * キーの合間に、次の変換を少し進める。[suggests]なら、[Protocol.SUGGEST]で出す変換を進める。
+     *
+     * 続きがあれば`false`。次のキーが来ていなければ、もう一度呼ぶ。
+     */
     @JvmStatic
-    external fun prepare(suggests: Boolean)
+    external fun prepare(suggests: Boolean): Boolean
 
     /** 変換した後に手が空いたら、候補を求めておく。変換中でなければ何もしない。 */
     @JvmStatic

@@ -5,13 +5,14 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::time::Duration;
 
 use anyhow::Result;
 use karukan_engine::kana::katakana_to_half_width;
 use karukan_engine::width::to_full_width;
 use karukan_engine::{RomajiConverter, hiragana_to_katakana};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, Progress};
 use crate::keymap::{Command, Key, Keymap, Press, State, Style};
 use crate::learning::Clause;
 use crate::predict::{self, Prediction};
@@ -146,6 +147,7 @@ pub struct Input {
     letters: Vec<Letter>,
     cursor: usize,
     /// カーソルの位置にある、かなになっていないローマ字。
+    /// 変換した後は、文節に入れずに残した子音で、確定すると次の入力の初めになる。
     pending: String,
     /// `pending`の1文字ごとの、近くにあったキー。
     pending_near: Vec<Near>,
@@ -255,39 +257,55 @@ impl Input {
         }
     }
 
-    /// 打鍵の合間に変換を進めておき、変換キーを押したときの待ち時間を減らす。
-    pub fn prepare(&self, engine: &Engine) -> Result<()> {
+    /// 打鍵の合間に変換を少し進めておき、変換キーを押したときの待ち時間を減らす。
+    ///
+    /// 続きがあれば`false`。次のキーがまだ来ていなければ、もう一度呼ぶ。
+    pub fn prepare(&self, engine: &Engine) -> Result<bool> {
         if self.mode == Mode::HalfAlphanumeric {
             // 英単語は、変換せずに確定することがほとんど
-            return Ok(());
+            return Ok(true);
         }
         let reading = self.reading();
         let is_done = self.prepared.as_ref().is_some_and(|(of, _)| *of == reading);
         // 長い読みは分けて変換するので、全体を進めておいても使えない
         if self.state == State::Typing && !is_done && reading.chars().count() <= MAX_READING {
-            engine.converter.best(&reading, &self.context, None)?;
+            let run = || engine.best(&reading, &self.context);
+            let progress = engine.advance(&reading, &self.context, run)?;
+            return Ok(!matches!(progress, Progress::More));
         }
-        Ok(())
+        Ok(true)
     }
 
-    /// 打鍵の合間に、`suggest`で出す変換を済ませておく。
-    pub fn prepare_suggestion(&mut self, engine: &Engine) -> Result<()> {
+    /// 打鍵の合間に、`suggest`で出す変換を少し進めておく。
+    ///
+    /// 続きがあれば`false`。次のキーがまだ来ていなければ、もう一度呼ぶ。
+    pub fn prepare_suggestion(&mut self, engine: &Engine) -> Result<bool> {
         let Some(reading) = self.suggestible(engine) else {
-            return Ok(());
+            return Ok(true);
         };
         if self.prepared.as_ref().is_none_or(|(of, _)| *of != reading) {
-            let segments = engine.convert(&reading, &self.context)?;
-            self.prepared = Some((reading, segments));
+            let run = || engine.convert(&reading, &self.context);
+            match engine.advance(&reading, &self.context, run)? {
+                Progress::Done(segments) => self.prepared = Some((reading, segments)),
+                Progress::More => return Ok(false),
+                Progress::GaveUp => {}
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// 変換した後の合間に、選んでいる文節の候補を求めておき、一覧を開くときの待ち時間をなくす。
+    ///
+    /// 途中からは続けられないので、間に合わなければやめて、一覧を開くときに求める。
     pub fn prepare_candidates(&mut self, engine: &Engine) -> Result<()> {
+        const LIMIT: Duration = Duration::from_millis(700);
         if !self.can_prepare_candidates() {
             return Ok(());
         }
-        let (candidates, corrected) = self.find_candidates(engine)?;
+        let found = engine.within(LIMIT, || self.find_candidates(engine))?;
+        let Some((candidates, corrected)) = found else {
+            return Ok(());
+        };
         self.ahead = Some(Ahead {
             segments: self.segments.clone(),
             current: self.current,
@@ -369,8 +387,7 @@ impl Input {
         }
         let mut reading = self.reading();
         if !self.pending.is_empty() {
-            let spans = self.romaji.flush_spans(&self.pending);
-            let rest: String = spans.iter().map(|span| span.text.as_str()).collect();
+            let rest = self.rest();
             if rest != "ん" {
                 return None;
             }
@@ -497,7 +514,7 @@ impl Input {
             if let Some(index) = self.numbered(c) {
                 return self.pick_number(engine, index);
             }
-            commit = self.commit_all(engine)?;
+            commit = self.commit_and_go_on(engine)?;
         }
         let is_off = self.state == State::Off;
         if is_off {
@@ -670,7 +687,9 @@ impl Input {
             Clear => self.reset(),
 
             Convert => {
-                self.settle();
+                if !self.can_go_on() {
+                    self.settle();
+                }
                 let reading = self.reading();
                 self.segments = match self.prepared.take() {
                     Some((of, segments)) if of == reading => segments,
@@ -693,7 +712,7 @@ impl Input {
                 self.state = State::Typing;
                 self.refresh_predictions(engine)?;
             }
-            Commit => commit = self.commit_all(engine)?,
+            Commit => commit = self.commit_and_go_on(engine)?,
             CommitFirstClause => commit = self.commit_clauses(engine, 1)?,
             CommitToClause => commit = self.commit_clauses(engine, self.current + 1)?,
             CommitPrediction => {
@@ -795,6 +814,22 @@ impl Input {
                 false => ('。', period),
             };
         }
+    }
+
+    /// 残っているローマ字を読みに入れるときの文字。
+    fn rest(&self) -> String {
+        let spans = self.romaji.flush_spans(&self.pending);
+        spans.iter().map(|span| span.text.as_str()).collect()
+    }
+
+    /// 終わりに子音だけが残っていて、変換せずに次の入力に回せるか。
+    ///
+    /// 「ろぐいんでき」の後の「t」のように、次の語を打ち始めてから変換キーを押したとき。
+    fn can_go_on(&self) -> bool {
+        !self.pending.is_empty()
+            && !self.letters.is_empty()
+            && self.cursor == self.letters.len()
+            && self.rest() != "ん"
     }
 
     /// 残っているローマ字を、今の形で読みに入れる。
@@ -1019,6 +1054,21 @@ impl Input {
         };
     }
 
+    /// 変換した文字を確定する。残した子音は確定せず、続けて打てるようにする。
+    fn commit_and_go_on(&mut self, engine: &mut Engine) -> Result<String> {
+        if self.state != State::Converting || self.pending.is_empty() {
+            return self.commit_all(engine);
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let near = std::mem::take(&mut self.pending_near);
+        let text = self.commit_all(engine)?;
+        self.pending = pending;
+        self.pending_near = near;
+        self.state = State::Typing;
+        self.refresh_predictions(engine)?;
+        Ok(text)
+    }
+
     /// 今見えている形で、すべて確定する。
     fn commit_all(&mut self, engine: &mut Engine) -> Result<String> {
         self.record_slips(engine)?;
@@ -1066,9 +1116,13 @@ impl Input {
                 self.segments.clone()
             }
         };
-        let text = surface_of(&segments);
+        let mut text = surface_of(&segments);
         self.link(engine, &segments)?;
         self.remember(segments);
+        if !self.pending.is_empty() && self.state == State::Converting {
+            text += &self.pending;
+            self.unlink();
+        }
         self.reset();
         Ok(text)
     }
@@ -1083,7 +1137,7 @@ impl Input {
     /// 先頭から`count`個の文節を確定し、残りは変換したままにする。
     fn commit_clauses(&mut self, engine: &mut Engine, count: usize) -> Result<String> {
         if count >= self.segments.len() {
-            return self.commit_all(engine);
+            return self.commit_and_go_on(engine);
         }
         self.record_slips(engine)?;
         let done: Vec<Segment> = self.segments.drain(..count).collect();
@@ -1456,6 +1510,12 @@ impl Input {
                     view.parts.push(Part {
                         text: segment.surface.clone(),
                         focused: index == self.current,
+                    });
+                }
+                if !self.pending.is_empty() {
+                    view.parts.push(Part {
+                        text: self.pending.clone(),
+                        focused: false,
                     });
                 }
                 view.candidates = self.candidates.clone();

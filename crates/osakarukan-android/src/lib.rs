@@ -100,10 +100,16 @@ extern "system" fn Java_osakarukan_ime_Engine_setPrivate(_: JNIEnv, _: JClass, p
     with_session(|session| session.set_private(private != 0));
 }
 
-/// キーの合間に、次の変換を進めておく。
+/// キーの合間に、次の変換を少し進める。続きがあれば`false`。
 #[unsafe(no_mangle)]
-extern "system" fn Java_osakarukan_ime_Engine_prepare(_: JNIEnv, _: JClass, suggests: jboolean) {
-    with_session(|session| session.prepare(suggests != 0));
+extern "system" fn Java_osakarukan_ime_Engine_prepare(
+    _: JNIEnv,
+    _: JClass,
+    suggests: jboolean,
+) -> jboolean {
+    with_session(|session| session.prepare(suggests != 0))
+        .unwrap_or(true)
+        .into()
 }
 
 /// 変換した後に手が空いたら、候補を求めておく。

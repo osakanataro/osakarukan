@@ -43,8 +43,8 @@ use windows::Win32::System::SystemServices::{
     SECURITY_MANDATORY_MEDIUM_RID, SECURITY_MANDATORY_SYSTEM_RID, SYSTEM_MANDATORY_LABEL_ACE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken,
-    OpenThreadToken, WaitForSingleObject,
+    ABOVE_NORMAL_PRIORITY_CLASS, CreateEventW, GetCurrentProcess, GetCurrentProcessId,
+    GetCurrentThread, OpenProcessToken, OpenThreadToken, SetPriorityClass, WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -111,6 +111,14 @@ fn current_user() -> Result<String> {
     token_information(TokenUser, bytes)?;
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     sid_text(user.User.Sid)
+}
+
+/// このプロセスを、普通のアプリより先に動かす。
+///
+/// ほかのアプリがCPUを使い切っていると、キーの返事が間に合わなくなるため。
+pub fn raise_priority() {
+    // できなくても、入力はできる
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
 }
 
 /// このプロセスから変換プロセスを始めてよいか。

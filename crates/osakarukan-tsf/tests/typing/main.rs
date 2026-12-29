@@ -420,6 +420,26 @@ impl Drop for Server {
     }
 }
 
+/// 空のフォルダーを作る。前のテストのものが残っていれば、その学習を引き継がないように消す。
+///
+/// 終わるときはDLLを読み込んだままなので、使い終わったフォルダーを自分では消せない。
+fn empty_folder(kind: &str) -> PathBuf {
+    let start = format!("osakarukan-{kind}-");
+    for entry in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&start) {
+            // 並んで動いているテストは、DLLを使っているので消せない。その場合は触らない
+            let is_free = !entry.path().join("osakarukan.dll").exists()
+                || std::fs::remove_file(entry.path().join("osakarukan.dll")).is_ok();
+            if is_free {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let folder = std::env::temp_dir().join(format!("{start}{}", std::process::id()));
+    std::fs::create_dir(&folder).expect("前のテストのフォルダーが残っている");
+    folder
+}
+
 #[test]
 #[ignore = "本物のモデルが必要"]
 fn types_into_an_application_without_registration() {
@@ -429,8 +449,8 @@ fn types_into_an_application_without_registration() {
         Client::connect().is_err(),
         "変換プロセスがすでに動いています"
     );
-    let folder = std::env::temp_dir().join(format!("osakarukan-typing-{}", std::process::id()));
-    std::fs::create_dir_all(folder.join("model")).unwrap();
+    let folder = empty_folder("typing");
+    std::fs::create_dir(folder.join("model")).unwrap();
     let build = variable("OSAKARUKAN_BUILD");
     for name in ["osakarukan.dll", "osakarukan-server.exe"] {
         std::fs::copy(build.join(name), folder.join(name)).unwrap();
@@ -717,8 +737,7 @@ fn types_into_an_application_without_registration() {
 #[ignore = "本物のモデルが必要"]
 fn types_into_a_sandboxed_application() {
     let name = format!("sandbox-{}", std::process::id());
-    let folder = std::env::temp_dir().join(format!("osakarukan-{name}"));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = empty_folder("sandbox");
     let build = variable("OSAKARUKAN_BUILD");
     std::fs::copy(build.join("osakarukan.dll"), folder.join("osakarukan.dll")).unwrap();
     let program = folder.join("typing.exe");

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Done, Store, answer, screen};
-use osakarukan_ipc::pipe::{For, Listener, is_trusted};
+use osakarukan_ipc::pipe::{For, Listener, is_trusted, raise_priority};
 use osakarukan_ipc::{Answer, Field, Glance, Manage, Reply, Request, read, write};
 
 use crate::watch::{Hints, Touched, Watchers, start_keyboard};
@@ -18,6 +18,10 @@ use crate::watch::{Hints, Touched, Watchers, start_keyboard};
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// 変換してから、候補を前もって求めるまでの時間。すぐに確定するときは求めない。
 const AHEAD_AFTER: Duration = Duration::from_millis(100);
+/// 1つの依頼で変換を待つ上限。DLLは1.5秒で待つのをやめ、打っていた文字を失う。
+const LIMIT: Duration = Duration::from_secs(1);
+/// 候補に加える変換を待つ上限。この後のキーも待たせるので、短くする。
+const SUGGEST_LIMIT: Duration = Duration::from_millis(700);
 
 struct Options {
     model: PathBuf,
@@ -71,6 +75,7 @@ enum Event {
 
 pub fn run() -> Result<()> {
     let options = Options::parse()?;
+    raise_priority();
     // すでに動いていれば、モデルを読む前に終わる
     let listener = Listener::new(For::Normal).context("変換プロセスはすでに動いています")?;
     let (events, received) = channel();
@@ -211,9 +216,14 @@ fn convert(
                 if (is_press || matches!(request, Request::Test(_))) && watchers.select(id) {
                     hints.move_to_another();
                 }
+                engine.limit(Some(LIMIT));
                 if matches!(request, Request::Suggest) && due == Some(id) {
                     // まだ済んでいなければ、ここで済ませないと、変換が候補に加わらない
-                    let _ = input.prepare_suggestion(engine);
+                    let begun = Instant::now();
+                    while begun.elapsed() < SUGGEST_LIMIT
+                        && matches!(input.prepare_suggestion(engine), Ok(false))
+                    {
+                    }
                 }
                 let request = hints.apply(request);
                 let answer = answer(engine, input, &request, store.marks());
@@ -222,6 +232,7 @@ fn convert(
                     watchers.show(id, &answer.screen);
                 }
                 let _ = reply.send(answer);
+                engine.limit(None);
                 if is_press {
                     (due, ahead) = (Some(id), None);
                 }
@@ -275,12 +286,19 @@ fn convert(
                     continue;
                 };
                 if screen(input, store.marks()).is_typing() {
-                    let _ = input.prepare_suggestion(engine);
+                    if let Ok(false) = input.prepare_suggestion(engine) {
+                        // 次のキーが届いていれば、先に処理する
+                        due = Some(id);
+                        continue;
+                    }
                     input.suggest(engine);
                     watchers.show(id, &screen(input, store.marks()));
                 }
                 // 次のキーが来るまでの間に、変換を進めておく
-                let _ = input.prepare(engine);
+                if let Ok(false) = input.prepare(engine) {
+                    due = Some(id);
+                    continue;
+                }
                 ahead = input.can_prepare_candidates().then_some(id);
             }
             Err(RecvTimeoutError::Timeout) if ahead.is_some() => {

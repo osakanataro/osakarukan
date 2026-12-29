@@ -1,6 +1,6 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
@@ -1488,4 +1488,173 @@ fn a_conversion_moved_to_the_front_is_not_learned_as_a_part() {
     assert_eq!(suggested(&mut k), [("会議室".into(), Source::Llm)]);
     assert_eq!(k.press("Tab Enter"), "会議室");
     assert_eq!(k.learned(), before);
+}
+
+/// 1文字に10ミリ秒かかり、期限を過ぎたら途中でやめるLLMの代わり。もう一度頼むと、続きから進む。
+#[derive(Default)]
+struct Slow {
+    done: Mutex<(String, usize)>,
+    /// 途中まで進めずに、いつも間に合わない。
+    stuck: bool,
+}
+
+impl Llm for Slow {
+    fn convert(
+        &self,
+        reading: &str,
+        context: &str,
+        count: usize,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Vec<String>>> {
+        let mut done = self.done.lock().unwrap();
+        if done.0 != reading {
+            *done = (reading.to_string(), 0);
+        }
+        while self.stuck || done.1 < reading.chars().count() {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            done.1 += usize::from(!self.stuck);
+        }
+        Table.convert(reading, context, count, deadline)
+    }
+
+    fn set_threads(&mut self, _: u32) {}
+}
+
+#[test]
+fn a_slow_conversion_is_advanced_little_by_little() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.engine.converter.model = Box::new(Slow::default());
+    k.press(&format!("'{}", "a".repeat(35)));
+    let mut calls = 0;
+    loop {
+        let begun = Instant::now();
+        calls += 1;
+        let is_done = k.input.prepare_suggestion(&k.engine).unwrap();
+        // 間に来たキーを、長く待たせない
+        assert!(begun.elapsed() < Duration::from_millis(300));
+        if is_done {
+            break;
+        }
+        // 途中の結果は候補に出さない
+        k.input.suggest(&k.engine);
+        assert!(k.input.view().candidates.is_empty());
+    }
+    assert!(calls > 1);
+    assert_eq!(suggested(&mut k)[0].0, "あ".repeat(35));
+}
+
+#[test]
+fn a_conversion_that_never_ends_is_given_up() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.engine.converter.model = Box::new(Slow {
+        stuck: true,
+        ..Slow::default()
+    });
+    k.press("'kanji");
+    let begun = Instant::now();
+    while !k.input.prepare_suggestion(&k.engine).unwrap() {}
+    while !k.input.prepare(&k.engine).unwrap() {}
+    assert!(begun.elapsed() < Duration::from_secs(4));
+
+    // 辞書にある語は辞書から、ない語は読みのまま変換する
+    let limit = Some(Duration::from_millis(50));
+    k.engine.limit(limit);
+    k.press("Space");
+    assert_eq!(k.shown(), "[感じ]");
+    k.engine.limit(limit);
+    k.press("Space");
+    let found = k.input.view().candidates;
+    assert!(found.iter().any(|c| c.surface == "漢字"));
+    k.press("Enter");
+    k.engine.limit(limit);
+    k.press("'kanjiwokaku Space");
+    assert_eq!(k.shown().replace(['[', ']', '|'], ""), "かんじをかく");
+    // 次は、間に合えば普通に変換する
+    k.engine.converter.model = Box::new(Table);
+    k.engine.limit(limit);
+    k.press("Escape Space");
+    assert_eq!(k.shown().replace(['[', ']', '|'], ""), "漢字を書く");
+}
+
+#[test]
+fn a_consonant_after_the_converted_text_starts_the_next_word() {
+    for style in [Style::MsIme, Style::Atok, Style::Google] {
+        let mut k = Keyboard::new(style);
+        k.press("'kanjik Space");
+        assert_eq!(k.shown(), "[漢字]|k");
+        assert_eq!(k.press("Enter"), "漢字");
+        assert_eq!(k.shown(), "k");
+        k.press("'aku");
+        assert_eq!(k.shown(), "かく");
+        assert_eq!(k.press("Enter"), "かく");
+
+        // 続けて打ったときも、先に確定した語にはつながらない
+        k.press("'kanjik Space");
+        assert_eq!(k.press("'a"), "漢字");
+        assert_eq!(k.shown(), "か");
+        k.press("Enter");
+
+        // 終わりの「n」は「ん」にする
+        k.press("'kan Space");
+        assert_eq!(k.press("Enter"), "かん");
+        assert_eq!(k.shown(), "");
+    }
+}
+
+#[test]
+fn a_consonant_is_not_lost_after_converting() {
+    let mut k = Keyboard::new(Style::MsIme);
+    // 変換をやめると、打ったところに戻る
+    k.press("'kanjik Space Escape");
+    assert_eq!(k.shown(), "かんじk");
+    k.press("'a");
+    assert_eq!(k.shown(), "かんじか");
+    k.press("Enter");
+    // 日本語入力をオフにするときは、見えている形で確定する
+    k.press("'kanjik Space");
+    assert_eq!(k.press("Zenkaku"), "漢字k");
+    // 次の入力に残らない
+    k.press("Zenkaku 'a");
+    assert_eq!(k.shown(), "あ");
+    k.press("Enter");
+    // 残した子音だけを消せる
+    k.press("'kanjik Space Enter Backspace");
+    assert_eq!(k.shown(), "");
+    assert!(k.passes("Enter"));
+}
+
+/// 1回の推論に時間がかかり、期限を過ぎても止まらないLLMの代わり。
+struct Heavy(Arc<AtomicUsize>);
+
+impl Llm for Heavy {
+    fn convert(
+        &self,
+        _: &str,
+        _: &str,
+        _: usize,
+        _: Option<Instant>,
+    ) -> Result<Option<Vec<String>>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(600));
+        Ok(None)
+    }
+
+    fn set_threads(&mut self, _: u32) {}
+}
+
+#[test]
+fn preparing_rests_while_the_cpu_is_too_busy() {
+    let mut k = Keyboard::new(Style::MsIme);
+    let count = Arc::new(AtomicUsize::new(0));
+    k.engine.converter.model = Box::new(Heavy(count.clone()));
+    // 遅いと分かった後は、次のキーを待たせない
+    for key in ["'ka", "'n", "'ji", "'wo"] {
+        k.press(key);
+        while !k.input.prepare_suggestion(&k.engine).unwrap() {}
+        while !k.input.prepare(&k.engine).unwrap() {}
+    }
+    assert_eq!(count.load(Ordering::Relaxed), 1);
 }

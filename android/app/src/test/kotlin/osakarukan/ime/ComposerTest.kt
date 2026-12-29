@@ -67,7 +67,7 @@ class ComposerTest {
     private fun suggestions(keys: String): List<String> {
         for (key in keys) {
             type("$key")
-            Engine.prepare(true)
+            while (!Engine.prepare(true)) Unit
         }
         return composer.suggest()!!.candidates.map { it.text }
     }
