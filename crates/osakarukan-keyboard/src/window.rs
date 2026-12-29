@@ -5,8 +5,8 @@ use std::ffi::c_void;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use osakarukan_ipc::pipe::TEST_NAME;
-use osakarukan_ipc::{Field, Glance, STAND_IN, Screen};
+use osakarukan_ipc::pipe::keyboard_class;
+use osakarukan_ipc::{Field, Glance, KEYBOARD_TITLE, STAND_IN, Screen};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, Result};
 
 use crate::board::{Area, Board, Size, Typed};
 use crate::keys::{FOLLOW, LETTERS, Look, MODE, SHIFT, SYMBOLS, Shift, character};
@@ -128,9 +128,7 @@ struct App {
 }
 
 pub fn run(is_waiting: bool) -> Result<()> {
-    // テストの間、利用者が使っている画面キーボードと混ざらないようにする
-    let test = std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"));
-    let name = format!("osakarukan-keyboard{test}");
+    let name = keyboard_class();
     let class_name = HSTRING::from(&name);
     unsafe {
         let _only = CreateMutexW(None, false, &HSTRING::from(format!("Local\\{name}")))?;
@@ -151,7 +149,7 @@ pub fn run(is_waiting: bool) -> Result<()> {
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let create = |title| {
+        let create = |title: &HSTRING| {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 &class_name,
@@ -167,8 +165,8 @@ pub fn run(is_waiting: bool) -> Result<()> {
                 None,
             )
         };
-        let main = create(w!("osakarukan の画面キーボード"))?;
-        let button = create(w!("osakarukan の画面キーボードを出す"))?;
+        let main = create(&HSTRING::from(KEYBOARD_TITLE))?;
+        let button = create(&HSTRING::from(format!("{KEYBOARD_TITLE}を出す")))?;
         let (sender, glances) = channel();
         let target = main.0 as isize;
         let asker = Asker::new(move |is_password| {
@@ -749,6 +747,7 @@ impl App {
         let mut state = self.state.borrow_mut();
         let Look {
             is_on,
+            is_allowed,
             is_composing,
             ..
         } = *state.board.look();
@@ -769,8 +768,10 @@ impl App {
             // 未確定の文字の途中にも入るように、必ずIMEに届くキーで送る
             let is_unusual = character(&key.name).is_some_and(|c| send::key_of(c).is_none());
             let needs_ime = is_composing && is_unusual;
-            let is_told = is_on
-                && (needs_ime || !key.near.is_empty())
+            // オフの間は、英単語の続きを出すために、画面キーボードの英字だと伝える
+            let is_letter = |c: char| c.is_ascii_alphabetic();
+            let is_word = !is_on && is_allowed && character(&key.name).is_some_and(is_letter);
+            let is_told = (needs_ime || is_word || is_on && !key.near.is_empty())
                 && state.link.near(&key.name, key.near);
             send::press(if needs_ime && is_told {
                 STAND_IN

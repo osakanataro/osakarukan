@@ -297,6 +297,11 @@ fn types_by_touch() {
 
     keyboard.tap(0, 0.5);
     expect("q");
+    // オフのままでも、画面キーボードの英字だと伝わり、英単語として扱う
+    let reply = press(&mut client, "q");
+    assert!(reply.consumed && !reply.screen.on, "{reply:?}");
+    assert_eq!(reply.screen.parts[0].text, "q");
+    assert!(!client.request(&Request::Discard, TIMEOUT).unwrap().screen.on);
     keyboard.tap(2, 0.7);
     keyboard.tap(0, 1.5);
     expect("qW");

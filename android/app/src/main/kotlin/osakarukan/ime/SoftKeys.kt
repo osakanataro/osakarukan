@@ -87,7 +87,7 @@ internal object SoftKeys {
         if (look.page == LETTERS) SoftKey(SYMBOLS, "123", 1.3f) else SoftKey(LETTERS, "ABC", 1.3f),
         SoftKey(MODE, if (look.isOn) "あ" else "A", 1.2f),
         SoftKey(",", if (look.isOn) "、" else ","),
-        SoftKey("Space", if (look.isComposing) "変換" else "空白", 2.5f),
+        SoftKey("Space", if (look.isOn && look.isComposing) "変換" else "空白", 2.5f),
         if (look.isOn) SoftKey(".", "。", choices = MARKS) else SoftKey(".", "."),
         SoftKey("Left", "◀", 0.9f),
         SoftKey("Right", "▶", 0.9f),

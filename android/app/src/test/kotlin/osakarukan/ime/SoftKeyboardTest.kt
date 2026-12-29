@@ -265,6 +265,9 @@ class SoftKeyboardTest {
         assertEquals(listOf("検索", "空白", "あ", "、"), listOf("Enter", "Space", SoftKeys.MODE, ",").map(idle::get))
         val busy = labels(SoftKeys.Look(isOn = true, isComposing = true, action = "検索"))
         assertEquals(listOf("確定", "変換"), listOf("Enter", "Space").map(busy::get))
+        // オフのまま打つ英単語では、Spaceは空白を入れる
+        val word = labels(SoftKeys.Look(isComposing = true))
+        assertEquals(listOf("確定", "空白", "A"), listOf("Enter", "Space", SoftKeys.MODE).map(word::get))
     }
 
     /** Googlebookのような横に長い画面では、広がりすぎずに中央に置く。 */

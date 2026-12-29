@@ -123,6 +123,26 @@ class ComposerTest {
         assertEquals("Tomorrow", suggestions("Tomo").first())
     }
 
+    /** 「A」のままでも、画面キーボードで打つ英単語には候補を出す。 */
+    @Test
+    fun wordsTouchedWhileOffArePredicted() {
+        assertTrue(composer.press("Zenkaku"))
+        assertFalse(composer.press("t"))
+        assertFalse(composer.press("1", emptyList()))
+        "tomo".forEach { assertTrue(composer.press("$it", emptyList())) }
+        assertEquals("tomo", composing)
+        assertEquals("tomorrow", composer.suggest()!!.candidates.first().text)
+        assertEquals(false, screen?.on)
+        assertTrue(composer.press("Tab"))
+        assertTrue(composer.press("Space", emptyList()))
+        assertEquals("tomorrow ", text)
+        assertEquals("", composing)
+        assertEquals(false, screen?.on)
+        assertFalse(composer.press("Space", emptyList()))
+        assertTrue(composer.press("Zenkaku"))
+        assertEquals(true, screen?.on)
+    }
+
     @Test
     fun cursorMovesInsideTheReading() {
         connection.commitText("前", 1)

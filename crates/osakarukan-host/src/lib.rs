@@ -8,7 +8,7 @@ pub use manage::Store;
 use osakarukan_core::Source;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::{Input, PAGE};
-use osakarukan_core::keymap::{Press, State};
+use osakarukan_core::keymap::Press;
 use osakarukan_ipc::{Again, Item, Part, Reply, Request, Screen};
 
 /// 1つの入力先からの依頼を処理する。設定の依頼は`Store::answer`で扱う。
@@ -17,9 +17,12 @@ use osakarukan_ipc::{Again, Item, Part, Reply, Request, Screen};
 pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: bool) -> Reply {
     let mut reply = Reply::default();
     match request {
-        Request::Test(key) => {
+        Request::Test(key) | Request::TestTouch(key) => {
             if let Ok(press) = Press::parse(key) {
-                reply.consumed = input.consumes(engine, press);
+                reply.consumed = match request {
+                    Request::TestTouch(_) => input.consumes_touch(engine, press),
+                    _ => input.consumes(engine, press),
+                };
                 if !reply.consumed {
                     // アプリに渡るキーは`Press`では来ないので、ここで伝える
                     let _ = input.press(engine, press);
@@ -77,7 +80,7 @@ pub fn screen(input: &Input, marks: bool) -> Screen {
     let view = input.view();
     let page = view.selected.unwrap_or(0) / PAGE;
     Screen {
-        on: input.state() != State::Off,
+        on: input.is_on(),
         parts: view
             .parts
             .into_iter()

@@ -20,11 +20,16 @@ pub const STAND_IN: &str = "StandIn";
 /// 上のキーの仮想キーコード。どのキーにも割り当てられていない。
 pub const STAND_IN_CODE: u16 = 0xE8;
 
+/// 画面キーボードのウィンドウの題名。出ている間は、オフのときのキーも変換プロセスに尋ねる。
+pub const KEYBOARD_TITLE: &str = "osakarukan の画面キーボード";
+
 /// DLLから変換プロセスへの依頼。キーは`Ctrl+Left`や`a`のような名前で表す。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
     /// このキーを処理するかだけを尋ねる。入力の状態は変わらない。
     Test(String),
+    /// 画面キーボードのキーについて、`Test`と同じことを尋ねる。
+    TestTouch(String),
     Press(String),
     /// 画面キーボードのキー。`near`は、触れた場所の近くにあったほかのキーと、
     /// それを押すつもりだったと考えるときの費用。
@@ -301,7 +306,7 @@ impl Screen {
     /// 打っている途中か。このときは、`Request::Suggest`で変換を加えた候補を受け取れる。
     pub fn is_typing(&self) -> bool {
         let is_converting = self.parts.iter().any(|part| part.focused);
-        self.on && self.selected.is_none() && !self.parts.is_empty() && !is_converting
+        self.selected.is_none() && !self.parts.is_empty() && !is_converting
     }
 }
 

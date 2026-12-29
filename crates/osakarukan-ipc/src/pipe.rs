@@ -223,11 +223,20 @@ pub enum For {
     Sandboxed,
 }
 
+/// テストのときだけ付ける、名前の後ろ。利用者が使っているものと混ざらないようにする。
+fn test_suffix() -> String {
+    std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"))
+}
+
+/// 画面キーボードのウィンドウの、クラスの名前。
+pub fn keyboard_class() -> String {
+    format!("osakarukan-keyboard{}", test_suffix())
+}
+
 fn pipe_name(user: &str, target: For) -> Result<HSTRING> {
     let mut session = 0;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
-    // テストが、利用者の使っている変換プロセスにつながらないようにする
-    let test = std::env::var(TEST_NAME).map_or(String::new(), |name| format!("-{name}"));
+    let test = test_suffix();
     let kind = match target {
         For::Normal => "",
         For::Sandboxed => "-sandboxed",

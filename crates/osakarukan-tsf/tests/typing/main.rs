@@ -20,9 +20,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use drawer::{Drawer, Told};
-use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME};
-use osakarukan_ipc::{Glance, Manage, Preferences, Report, Request, STAND_IN_CODE};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use osakarukan_ipc::pipe::{Client, For, Listener, TEST_NAME, keyboard_class};
+use osakarukan_ipc::{Glance, KEYBOARD_TITLE, Manage, Preferences, Report, Request, STAND_IN_CODE};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
     DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
@@ -46,10 +46,11 @@ use windows::Win32::UI::TextServices::{
     TF_ES_SYNC, TF_SELECTION, TF_TMAE_NOACTIVATETIP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowExW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, MSG,
-    PM_REMOVE, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
 };
-use windows::core::{GUID, HRESULT, HSTRING, Interface, PWSTR, Result, implement, s, w};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, implement, s, w};
 
 const CLSID: GUID = GUID::from_u128(0x4da9ee93_cda2_401e_a2b5_ffb450ac8938);
 const PLAIN: GUID = GUID::from_u128(0xf6cdc89d_2fae_47b7_8359_2e9f1028be8d);
@@ -560,6 +561,7 @@ fn types_into_an_application_without_registration() {
     app.choose(length(&before), length(&typed));
     clear(&app);
     assert_eq!(app.text(), before);
+    predicts_words_touched_while_off(&app);
 
     // 候補から選ぶと学習し、次は先頭に印付きで出る
     app.type_keys("kanji");
@@ -943,6 +945,82 @@ fn clear(app: &App) {
             .RequestEditSession(app.client, &session, TF_ES_SYNC | TF_ES_READWRITE)
             .unwrap()
             .unwrap();
+    }
+}
+
+/// 日本語入力がオフのまま、画面キーボードで打つ英単語にも候補を出す。
+fn predicts_words_touched_while_off(app: &App) {
+    let before = app.text();
+    let mut keyboard = Client::connect().unwrap();
+    let mut touch = |c: char| {
+        let near = Request::Near {
+            key: c.to_string(),
+            near: Vec::new(),
+        };
+        keyboard.request(&near, Duration::from_secs(5)).unwrap();
+        app.key(c.to_ascii_uppercase() as u16)
+    };
+    assert!(app.key(ZENKAKU));
+    assert!(!app.is_open());
+    // 画面キーボードが出ていなければ、オフのときの文字は変換プロセスに尋ねない
+    assert!(!touch('t'));
+    let window = keyboard_window();
+    // 物理キーボードの文字は、出ていてもアプリに渡す
+    assert!(!app.key(b'X'.into()));
+    for c in "tomo".chars() {
+        assert!(touch(c), "{c}");
+        assert!(!app.is_open());
+    }
+    assert_eq!(app.text(), format!("{before}tomo"));
+    assert!(app.key(TAB) && app.key(SPACE));
+    assert_eq!(app.text(), format!("{before}tomorrow "));
+    assert!(!app.key(SPACE) && !app.is_open());
+    // 打っている途中に「あ」に替えると、打った文字は残る
+    assert!(touch('o') && touch('k') && app.key(ZENKAKU));
+    assert!(app.is_open());
+    let typed = format!("{before}tomorrow ok");
+    assert_eq!(app.text(), typed);
+    unsafe { DestroyWindow(window) }.unwrap();
+    let length = |text: &str| text.encode_utf16().count() as i32;
+    app.choose(length(&before), length(&typed));
+    clear(app);
+    assert_eq!(app.text(), before);
+}
+
+/// 画面キーボードの代わりの、見えるウィンドウ。
+fn keyboard_window() -> HWND {
+    unsafe extern "system" fn procedure(
+        window: HWND,
+        message: u32,
+        wide: WPARAM,
+        long: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(window, message, wide, long) }
+    }
+    let name = HSTRING::from(keyboard_class());
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(procedure),
+        lpszClassName: PCWSTR(name.as_ptr()),
+        ..Default::default()
+    };
+    let (style, title) = (WS_POPUP | WS_VISIBLE, HSTRING::from(KEYBOARD_TITLE));
+    unsafe {
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            &name,
+            &title,
+            style,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
     }
 }
 

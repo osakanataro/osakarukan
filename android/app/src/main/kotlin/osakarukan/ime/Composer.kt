@@ -21,10 +21,14 @@ internal class Composer(
     /** 最後に確定した文字。カーソルがその直後にあるかを調べる。 */
     private var last = ""
 
-    /** キーを処理したら`true`。`false`なら、キーをアプリに渡す。 */
-    fun press(key: String, near: List<Near> = emptyList()): Boolean {
+    /**
+     * キーを処理したら`true`。`false`なら、キーをアプリに渡す。
+     *
+     * 画面キーボードのキーなら、[near]に近くのキーを渡す。オフの間も、英単語の続きを出せる。
+     */
+    fun press(key: String, near: List<Near>? = null): Boolean {
         val connection = connection() ?: return false
-        var reply = send(if (near.isEmpty()) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
+        var reply = send(if (near == null) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
         if (reply.again == Again.Ask) {
             reply = reconvert(connection) ?: return false
         }

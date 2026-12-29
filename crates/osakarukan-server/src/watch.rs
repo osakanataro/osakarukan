@@ -66,12 +66,12 @@ impl Hints {
         };
         match request {
             // この後に`Press`が来るので、まだ使わない
-            Request::Test(key) => Request::Test(match find(&key).map(|at| &self.0[at].touched) {
-                Some(Touched::Key { key, .. }) => key.clone(),
+            Request::Test(key) => match find(&key).map(|at| &self.0[at].touched) {
+                Some(Touched::Key { key, .. }) => Request::TestTouch(key.clone()),
                 // 日本語入力がオンの間は、必ず受け取るキー
-                Some(Touched::Following(_)) => "a".into(),
-                None => key,
-            }),
+                Some(Touched::Following(_)) => Request::Test("a".into()),
+                None => Request::Test(key),
+            },
             Request::Press(key) => {
                 let Some(at) = find(&key) else {
                     return Request::Press(key);
@@ -254,7 +254,7 @@ mod tests {
         // 物理キーボードのキーが先に届いても、知らせは残る
         assert!(matches!(hints.apply(press("y")), Request::Press(_)));
         let tested = hints.apply(Request::Test("t".into()));
-        assert!(matches!(tested, Request::Test(key) if key == "t"));
+        assert!(matches!(tested, Request::TestTouch(key) if key == "t"));
         let pressed = hints.apply(press("t"));
         assert!(matches!(pressed, Request::Touch { near, .. } if near == [('r', 100)]));
         assert!(matches!(hints.apply(press("t")), Request::Press(_)));
@@ -299,7 +299,7 @@ mod tests {
             (STAND_IN, "〜"),
         ] {
             let tested = hints.apply(Request::Test(sent.into()));
-            assert!(matches!(tested, Request::Test(key) if key == meant));
+            assert!(matches!(tested, Request::TestTouch(key) if key == meant));
             let pressed = hints.apply(press(sent));
             assert!(matches!(pressed, Request::Touch { key, .. } if key == meant));
         }

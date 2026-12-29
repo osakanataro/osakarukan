@@ -151,6 +151,8 @@ pub struct Input {
     pending_near: Vec<Near>,
     /// 今押したキーの近くにあったキー。
     near: Near,
+    /// 日本語入力がオフのまま、画面キーボードで英単語を打っている。
+    latin: bool,
     predictions: Vec<Prediction>,
     /// 打鍵の合間に済ませた、読みとその変換。
     prepared: Option<(String, Vec<Segment>)>,
@@ -196,6 +198,7 @@ impl Input {
             pending: String::new(),
             pending_near: Vec::new(),
             near: Near::new(),
+            latin: false,
             predictions: Vec::new(),
             prepared: None,
             whole: None,
@@ -223,6 +226,11 @@ impl Input {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// 日本語入力がオンか。オフのまま打つ英単語の間は`false`。
+    pub fn is_on(&self) -> bool {
+        self.state != State::Off && !self.latin
     }
 
     pub fn mode(&self) -> Mode {
@@ -393,17 +401,27 @@ impl Input {
         }
     }
 
+    /// 画面キーボードのキーを処理するか。オフの間も、英単語の続きを出すために英字を受け取る。
+    pub fn consumes_touch(&self, engine: &Engine, press: Press) -> bool {
+        let is_letter = matches!(press.key, Key::Char(c) if c.is_ascii_alphabetic());
+        let is_word = is_letter && !press.ctrl && engine.predicts_english();
+        self.state == State::Off && is_word || self.consumes(engine, press)
+    }
+
     /// 物理キーボードのキーを1つ処理する。
     pub fn press(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
         let near = match press.key {
             Key::Char(c) if engine.is_correction_enabled() => touch::beside(c),
             _ => Near::new(),
         };
-        self.touch(engine, press, near)
+        let is_consumed = self.consumes(engine, press);
+        self.near = near;
+        let response = self.handle(engine, press, is_consumed);
+        self.near.clear();
+        response
     }
 
-    fn handle(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
-        let is_consumed = self.consumes(engine, press);
+    fn handle(&mut self, engine: &mut Engine, press: Press, is_consumed: bool) -> Result<Response> {
         let learned = self.just_learned.take();
         if !is_consumed {
             // ほかの場所での入力と比べないようにする
@@ -415,8 +433,16 @@ impl Input {
         if let (Key::Char(c), false) = (press.key, press.ctrl) {
             return self.type_char(engine, c);
         }
-        if press == Press::new(Key::Space) && self.is_half_word() {
+        // 選んだ単語の後でも、英文を続けて打てるようにする
+        if press == Press::new(Key::Space) && (self.is_half_word() || self.is_half_chosen()) {
             return Ok(Response::commit(self.commit_all(engine)? + " "));
+        }
+        let turns_on = self.keymap.command(State::Off, press) == Some(Command::TurnOn);
+        if self.latin && turns_on {
+            // オフと表示しているので、オフのときと同じ働きにする
+            let commit = self.commit_all(engine)?;
+            self.run(engine, Command::TurnOn)?;
+            return Ok(Response::commit(commit));
         }
         let mut command = self.keymap.command(self.state, press);
         if command.is_none() && self.state == State::Predicting {
@@ -440,8 +466,9 @@ impl Input {
 
     /// 画面キーボードのキーを処理する。`near`は、触れた場所の近くにあったほかのキー。
     pub fn touch(&mut self, engine: &mut Engine, press: Press, near: Near) -> Result<Response> {
+        let is_consumed = self.consumes_touch(engine, press);
         self.near = near;
-        let response = self.handle(engine, press);
+        let response = self.handle(engine, press, is_consumed);
         self.near.clear();
         response
     }
@@ -454,6 +481,10 @@ impl Input {
                 return self.pick_number(engine, index);
             }
             commit = self.commit_all(engine)?;
+        }
+        let is_off = self.state == State::Off;
+        if is_off {
+            self.mode = Mode::HalfAlphanumeric;
         }
         if self.mode == Mode::HalfAlphanumeric {
             // 単語の外の記号や数字は、未確定にしない
@@ -484,9 +515,17 @@ impl Input {
             };
             self.insert(&text, &c.to_string());
         }
+        self.latin |= is_off;
         self.state = State::Typing;
         self.refresh_predictions(engine)?;
         Ok(Response::commit(commit))
+    }
+
+    /// 半角の英数字の入力で、英単語の候補を選んでいるか。
+    fn is_half_chosen(&self) -> bool {
+        self.state == State::Predicting
+            && self.mode == Mode::HalfAlphanumeric
+            && self.english().is_some()
     }
 
     /// 半角の英数字の入力で、英単語を打っている途中か。
@@ -681,6 +720,7 @@ impl Input {
         self.settle();
         self.mode = mode;
         self.word = false;
+        self.latin = false;
     }
 
     /// 読みの文字列。かなになっていないローマ字は含まない。
@@ -948,7 +988,10 @@ impl Input {
         // 次の入力が、同じ場所の続きとは限らない
         self.context.clear();
         self.reconversion = None;
-        self.state = State::Empty;
+        self.state = match std::mem::take(&mut self.latin) {
+            true => State::Off,
+            false => State::Empty,
+        };
     }
 
     /// 今見えている形で、すべて確定する。

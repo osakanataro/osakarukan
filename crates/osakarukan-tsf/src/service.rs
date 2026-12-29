@@ -4,7 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use std::rc::Rc;
 
-use osakarukan_ipc::{Again, Reply, Request};
+use osakarukan_ipc::pipe::keyboard_class;
+use osakarukan_ipc::{Again, KEYBOARD_TITLE, Reply, Request};
 use windows::Win32::Foundation::{E_UNEXPECTED, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::TextServices::{
@@ -18,7 +19,10 @@ use windows::Win32::UI::TextServices::{
     ITfThreadMgr, ITfThreadMgrEventSink, ITfThreadMgrEventSink_Impl, TS_SS_NOHIDDENTEXT,
     TS_SS_TRANSITORY,
 };
-use windows::core::{BOOL, GUID, IUnknown, IUnknownImpl, Interface, Ref, Result, implement};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
+use windows::core::{
+    BOOL, GUID, HSTRING, IUnknown, IUnknownImpl, Interface, Ref, Result, implement,
+};
 
 use crate::connection::{Connection, Later};
 use crate::edit::{self, Composition, Field, Marks, Turn};
@@ -154,7 +158,9 @@ impl State {
             return Ok(false.into());
         };
         // オフの間の普通の文字は、変換プロセスに尋ねるまでもなくアプリに渡す
-        if !self.on.get() && name.chars().count() == 1 {
+        // 画面キーボードが出ていれば、英単語の続きを出すことがある
+        let is_plain = !self.on.get() && name.chars().count() == 1;
+        if is_plain && self.composition.borrow().is_none() && !is_keyboard_shown() {
             return Ok(false.into());
         }
         if !self.is_allowed(context, self.active()?.client) {
@@ -229,6 +235,15 @@ impl State {
                 .SetValue(active.client, &edit::number(on.into()))
         }
     }
+}
+
+/// osakarukanの画面キーボードが出ているか。
+fn is_keyboard_shown() -> bool {
+    let (class, title) = (
+        HSTRING::from(keyboard_class()),
+        HSTRING::from(KEYBOARD_TITLE),
+    );
+    unsafe { FindWindowW(&class, &title).is_ok_and(|window| IsWindowVisible(window).as_bool()) }
 }
 
 /// 古い仕組みのアプリの欄か。未確定の文字のほかは、文章を調べられない。

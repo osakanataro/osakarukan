@@ -6,7 +6,7 @@ use std::time::Instant;
 use anyhow::Result;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::{Input, PAGE};
-use osakarukan_core::keymap::{Key, Press, State, Style};
+use osakarukan_core::keymap::{Key, Press, Style};
 
 const HELP: &str = "押すキーを空白で区切って入力します。空行で終了します。
 例: nihongo Space Shift+Left Enter
@@ -92,7 +92,7 @@ fn press_word(engine: &mut Engine, input: &mut Input, text: &mut String, word: &
     if passed {
         print!("　アプリに渡す");
     }
-    if input.state() == State::Off {
+    if !input.is_on() {
         print!("　日本語入力オフ");
     }
     println!();

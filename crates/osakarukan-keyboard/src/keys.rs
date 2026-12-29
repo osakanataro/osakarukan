@@ -159,7 +159,11 @@ fn bottom(look: &Look) -> Vec<SoftKey> {
         },
         SoftKey::new(MODE, either(look.is_on, "あ", "A"), 1.2),
         SoftKey::new(",", either(look.is_on, "、", ","), 1.0),
-        SoftKey::new("Space", either(look.is_composing, "変換", "空白"), 2.5),
+        SoftKey::new(
+            "Space",
+            either(look.is_on && look.is_composing, "変換", "空白"),
+            2.5,
+        ),
         if look.is_on {
             period.with(marks.into())
         } else {

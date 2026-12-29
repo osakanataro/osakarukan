@@ -116,7 +116,7 @@ class ImeService : InputMethodService() {
             return true
         }
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
-        val isPlain = !isOn && key?.length == 1
+        val isPlain = !isOn && !composer.isComposing && key?.length == 1
         if (key != null && !isPlain && isAllowed && Host.state == Host.State.READY) {
             if (send(key)) {
                 held += code
@@ -126,8 +126,8 @@ class ImeService : InputMethodService() {
         return super.onKeyDown(code, event)
     }
 
-    /** キーを変換エンジンに送る。アプリに渡すキーなら`false`。 */
-    private fun send(key: String, near: List<Near> = emptyList()): Boolean {
+    /** キーを変換エンジンに送る。アプリに渡すキーなら`false`。[near]は、画面キーボードのキーのときだけ渡す。 */
+    private fun send(key: String, near: List<Near>? = null): Boolean {
         // エンジンを読み込み直した後でも、記録しない指定が必ず先に伝わるようにする
         Engine.setPrivate(isPrivate)
         Trace.beginSection("osakarukan key")
@@ -169,7 +169,7 @@ class ImeService : InputMethodService() {
         val isReady = isAllowed && Host.state == Host.State.READY
         if (name == SoftKeys.MODE) {
             if (isReady) send("Zenkaku")
-        } else if (!isReady || !isOn || !send(name, near)) {
+        } else if (!isReady || !send(name, near)) {
             pass(name)
         }
     }

@@ -363,15 +363,77 @@ fn half_width_words_are_held_only_while_typed() {
     assert_eq!(k.press("'it's,"), "it's,");
     assert_eq!(k.press("'mp3."), "mp3.");
     assert!(k.passes("."));
-    assert_eq!(k.press("'mon Tab Space"), "");
-    assert_eq!(k.press("Enter"), "Monday");
+    // 選んだ後のSpaceも、次の候補ではなく空白にする
+    assert_eq!(k.press("'mon Tab Space"), "Monday ");
     assert_eq!(k.press("'to Tab '!"), "tomorrow!");
+    assert_eq!(k.press("'tom Tab Tab Space"), "tomato ");
     // 消し切れば、また打った文字をアプリに渡す
     k.press("'t Backspace");
     assert!(k.passes("Backspace"));
 
     k.engine.set_prediction_enabled(false);
     assert!(k.passes("t"));
+}
+
+/// 日本語入力がオフのまま、画面キーボードで打つ。
+#[test]
+fn words_touched_while_off_are_predicted() {
+    fn touch(k: &mut Keyboard, keys: &str) -> String {
+        let mut commit = String::new();
+        for c in keys.chars() {
+            let press = Press::new(Key::Char(c));
+            assert!(k.input.consumes_touch(&k.engine, press), "{c}");
+            let response = k.input.touch(&mut k.engine, press, Near::new()).unwrap();
+            assert!(response.consumed && !k.input.is_on(), "{c}");
+            commit += &response.commit;
+        }
+        commit
+    }
+    let mut k = english_keyboard();
+    k.press("Zenkaku");
+    // 物理キーボードの文字と、単語の外の記号は、今までどおりアプリに渡す
+    assert!(k.passes("t"));
+    for c in ['1', '.', ' '] {
+        let press = Press::new(Key::Char(c));
+        assert!(!k.input.consumes_touch(&k.engine, press), "{c}");
+        let near = Near::new();
+        assert!(!k.input.touch(&mut k.engine, press, near).unwrap().consumed);
+    }
+    assert_eq!(touch(&mut k, "tom"), "");
+    assert_eq!(k.shown(), "tom");
+    assert_eq!(offered(&k), ["tomorrow", "tomato"]);
+    k.press("Escape");
+    for (keys, commit) in [
+        ("Tab 1", "tomorrow"),
+        ("Tab Space", "tomorrow "),
+        ("Space", "tom "),
+        ("Enter", "tom"),
+        ("Zenkaku", "tom"),
+        ("ImeOff", "tom"),
+        ("Escape", ""),
+        ("Backspace Backspace Backspace", ""),
+    ] {
+        touch(&mut k, "tom");
+        assert_eq!(k.press(keys), commit, "{keys}");
+        assert_eq!(k.shown(), "", "{keys}");
+        // 「あ」に替えるキーのほかは、オフに戻る
+        assert_eq!(k.input.is_on(), keys == "Zenkaku", "{keys}");
+        k.press("ImeOff");
+        assert_eq!(k.input.state(), State::Off, "{keys}");
+    }
+    assert_eq!(touch(&mut k, "it's,"), "it's,");
+    touch(&mut k, "tom");
+    k.input.discard();
+    assert_eq!(k.input.state(), State::Off);
+    // かなに替えた後は、いつもどおり
+    touch(&mut k, "tom");
+    assert_eq!(k.press("ImeOn 'ka Enter"), "tomか");
+    k.press("ImeOff");
+    k.engine.set_prediction_enabled(false);
+    assert!(
+        !k.input
+            .consumes_touch(&k.engine, Press::new(Key::Char('t')))
+    );
 }
 
 #[test]
@@ -552,7 +614,8 @@ fn random_keys_never_break_the_state() {
         .map(|k| Press::parse(k).unwrap())
         .collect();
     for style in Style::ALL {
-        let mut k = Keyboard::new(style);
+        let mut k = english_keyboard();
+        k.input.set_style(style).unwrap();
         let mut seed = 20_261_225_u64;
         for _ in 0..20_000 {
             seed = seed
@@ -561,11 +624,18 @@ fn random_keys_never_break_the_state() {
             // 文字を多めにし、オフのままにならないようにする
             let at = (seed >> 33) as usize % (keys.len() + 40);
             let press = keys.get(at).copied().unwrap_or(keys[at % 5]);
-            if k.input.state() == State::Off {
+            if k.input.state() == State::Off && seed & 7 << 21 == 0 {
                 k.press("Zenkaku");
             }
-            let expected = k.input.consumes(&k.engine, press);
-            let response = k.input.press(&mut k.engine, press).unwrap();
+            let is_touched = seed & 1 << 20 != 0;
+            let (expected, response) = if is_touched {
+                let expected = k.input.consumes_touch(&k.engine, press);
+                let near = Near::new();
+                (expected, k.input.touch(&mut k.engine, press, near).unwrap())
+            } else {
+                let expected = k.input.consumes(&k.engine, press);
+                (expected, k.input.press(&mut k.engine, press).unwrap())
+            };
             assert_eq!(response.consumed, expected, "{style:?} {press:?}");
             let view = k.input.view();
             let text: String = view.parts.iter().map(|p| p.text.as_str()).collect();
