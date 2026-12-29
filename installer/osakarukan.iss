@@ -96,10 +96,31 @@ begin
     and ((Major > 14) or ((Major = 14) and (Minor >= {#RuntimeMinor})));
 end;
 
+#ifndef Inspect
+// 前の更新や削除が、再起動を待っているか
+function IsRestartPending: Boolean;
+var
+  Names: String;
+begin
+  Result := RegQueryMultiStringValue(HKLM64, 'SYSTEM\CurrentControlSet\Control\Session Manager', 'PendingFileRenameOperations', Names)
+    and (Pos(Lowercase(ExpandConstant('{commonpf64}\osakarukan\')), Lowercase(Names)) > 0);
+end;
+#endif
+
 function InitializeSetup: Boolean;
 var
   Code: Integer;
 begin
+#ifndef Inspect
+  // Inno Setupも調べるが、赤い×で知らせるので、失敗したように見える。先に調べ、注意の印（mbError）で知らせる
+  if IsRestartPending then
+  begin
+    SuppressibleMsgBox('前回のosakarukanの更新または削除を仕上げるために、PCの再起動が必要です。' + #13#10#13#10
+      + '再起動した後に、もう一度このセットアップを実行してください。今回は、まだ何も変更していません。', mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
+#endif
   Result := HasRuntime;
   if Result then
     Exit;
