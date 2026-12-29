@@ -83,7 +83,12 @@ internal class CandidateStyle(private val context: Context) {
     }
 }
 
-/** 画面の下に横に並べる候補。 */
+/**
+ * 画面の下に横に並べる候補。
+ *
+ * 高さは、中身によらず一定にする。画面キーボードの高さが変わると、CPUが重いときに、
+ * 直後のタッチが素通りして後ろのアプリに届き、キーボードが閉じる。
+ */
 @SuppressLint("ViewConstructor")
 internal class CandidateBar(
     context: Context,
@@ -92,11 +97,20 @@ internal class CandidateBar(
 ) : HorizontalScrollView(context) {
     private val row = LinearLayout(context)
 
+    /** 高さの見本。文字の高さは、文字の種類で違う。 */
+    private val sample = style.note("漢あAg1", SPACE)
+
     init {
         setBackgroundColor(style.backColor)
         isHorizontalScrollBarEnabled = false
         row.gravity = Gravity.CENTER_VERTICAL
-        addView(row)
+        addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        sample.measure(free, free)
+        super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(sample.measuredHeight, MeasureSpec.EXACTLY))
     }
 
     fun show(screen: Screen) {

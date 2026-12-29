@@ -297,6 +297,27 @@ class SoftKeyboardTest {
         }
     }
 
+    /** 高さが変わった直後のタッチは、CPUが重いと、画面キーボードを素通りして後ろのアプリに届く。 */
+    @Test
+    fun candidatesDoNotChangeTheHeight() {
+        val context = RuntimeEnvironment.getApplication()
+        val bar = CandidateBar(context, CandidateStyle(context)) {}
+        fun height(): Int {
+            val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            bar.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY), free)
+            return bar.measuredHeight
+        }
+        bar.showNote("")
+        val empty = height()
+        assertTrue(empty > 0)
+        for (texts in listOf(listOf(), listOf("a"), listOf("漢字", "かな"), listOf("😀", "ไทย", "ཨོཾ"))) {
+            bar.show(Screen(true, emptyList(), 0, texts.map { Item(it, learned = true) }, 0, 0, 2))
+            assertEquals("$texts", empty, height())
+            bar.show(Screen(true, emptyList(), 0, texts.map { Item(it, learned = false) }, null, 0, 1))
+            assertEquals("$texts", empty, height())
+        }
+    }
+
     private companion object {
         const val WIDTH = 600
     }
