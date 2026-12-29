@@ -29,6 +29,7 @@
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
 - `installer`：Windows用のインストーラー
 - `manual`：利用者向けの説明書
+- `reference`：ほかの実装で報告された問題との照合の記録
 - `tools`：変換モデルと辞書を用意するスクリプト
 - `licenses`：アプリに含める部品、モデル、辞書の条件の一覧。依存する部品を変えたら`licenses\build-licenses.ps1`で作り直す
 
@@ -163,7 +164,7 @@ android\gradlew.bat -p android :app:testDebugUnitTest
 
 WindowsのIMEの仕組み（TSF）につなぐ部分は、Microsoftの[`windows`クレート](https://github.com/microsoft/windows-rs)を使い、osakarukanのためにRustで新しく書いた。TSFの一般的な作法に沿っているが、初めの開発では、サンプルやほかのIMEのソースを取得して手本にしていない。
 
-今後は、似た不具合やセキュリティ上の問題がないかを確かめるために、公開されているほかの実装のPR、issue、セキュリティ情報も参照する。
+今後は、似た不具合やセキュリティ上の問題がないかを確かめるために、公開されているほかの実装のPR、issue、セキュリティ情報も参照する。結果は[他の実装のPR・issueとの照合](reference/他実装との照合.md)にまとめている。
 
 次のものは、設計や動作の参考にした。
 
