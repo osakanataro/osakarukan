@@ -25,6 +25,7 @@
 - `crates/osakarukan-host`：変換エンジンの読み込みと管理。両方のOSで使う
 - `android`：Android用のアプリ
 - `third_party/mozc-dictionary`：Mozcの辞書の出所と条件文
+- `third_party/english-words`：英単語の一覧の出所と条件文
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
 - `installer`：Windows用のインストーラー
 - `manual`：利用者向けの説明書
@@ -55,7 +56,7 @@ $env:CARGO_TARGET_DIR = 'C:\osakarukan-build'
 
 ### 変換モデルと辞書
 
-大きいので、リポジトリには含めていない。次のスクリプトが、配布元から取得して`models`フォルダーに置く。約30MBのモデルと、Mozcの辞書の元データを取得する。
+大きいので、リポジトリには含めていない。次のスクリプトが、配布元から取得して`models`フォルダーに置く。約30MBのモデル、Mozcの辞書の元データ、英単語の一覧を取得する。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\prepare-models.ps1
@@ -66,6 +67,7 @@ powershell -ExecutionPolicy Bypass -File tools\prepare-models.ps1
 | `model.gguf` | `jinen-v2-xsmall-Q5_K_M.gguf`の名前を変えたもの | [togatogah/jinen-v2-xsmall.gguf](https://huggingface.co/togatogah/jinen-v2-xsmall.gguf) |
 | `tokenizer.json` | モデルと組で使うファイル | 同じ |
 | `mozc.dict` | Mozcの辞書を、osakarukanの形式に変換したもの | [google/mozc](https://github.com/google/mozc)（版は[PROVENANCE.md](third_party/mozc-dictionary/PROVENANCE.md)） |
+| `english.dict` | 英字を打つ間の予測に使う、5万語の英単語の辞書 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords)と[SCOWL](http://wordlist.aspell.net/)（版は[PROVENANCE.md](third_party/english-words/PROVENANCE.md)） |
 
 ビルドした後のosakarukanは、通信をしない。
 
@@ -184,5 +186,6 @@ osakarukanのために作ったプログラムは、[MIT License](LICENSE-MIT)�
 
 - 変換モデル（jinen-v2-xsmall）：CC BY-SA 4.0。リポジトリには含まない
 - 辞書：Mozcの条件。`third_party/mozc-dictionary`にある
+- 英単語の辞書：CC BY-SA 4.0（FrequencyWordsを改変したもの）と、SCOWLの条件。`third_party/english-words`にある
 - `third_party/karukan-engine`：MITまたはApache-2.0。著作権表示はフォルダーの中にある
 - そのほかの部品：`licenses/output/licenses.txt`にまとめてある

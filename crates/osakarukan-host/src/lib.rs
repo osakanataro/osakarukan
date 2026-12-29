@@ -19,7 +19,7 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: 
     match request {
         Request::Test(key) => {
             if let Ok(press) = Press::parse(key) {
-                reply.consumed = input.consumes(press);
+                reply.consumed = input.consumes(engine, press);
                 if !reply.consumed {
                     // アプリに渡るキーは`Press`では来ないので、ここで伝える
                     let _ = input.press(engine, press);

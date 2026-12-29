@@ -52,6 +52,7 @@ ja.FinishedLabel=osakarukanのインストールが終わりました。%n%nWin+
 #endif
 Source: "{#Stage}\osakarukan-server.exe"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\mozc.dict"; DestDir: "{app}"; Flags: {#Other}{#Stop}
+Source: "{#Stage}\english.dict"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\model\*"; DestDir: "{app}\model"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\osakarukan-keyboard.exe"; DestDir: "{app}"; Flags: {#Other}{#Stop}
 Source: "{#Stage}\osakarukan-settings.exe"; DestDir: "{app}"; Flags: {#Other}

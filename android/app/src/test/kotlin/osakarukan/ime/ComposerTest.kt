@@ -103,6 +103,26 @@ class ComposerTest {
         assertFalse(composer.press("Left"))
     }
 
+    /** 半角の英字では、単語の間だけ未確定にして、続きを候補に出す。 */
+    @Test
+    fun englishWordsArePredicted() {
+        assertTrue(composer.press("Eisu"))
+        assertFalse(composer.press("Space"))
+        assertEquals("tomorrow", suggestions("tomo").first())
+        assertEquals("tomo", composing)
+        assertTrue(composer.press("Tab"))
+        assertTrue(composer.press("1"))
+        assertEquals("tomorrow", text)
+        assertFalse(composer.press("Space"))
+        type("xyz")
+        assertTrue(composer.press("Space"))
+        assertEquals("tomorrowxyz ", text)
+        assertEquals("", composing)
+        assertTrue(composer.press("Eisu"))
+        // 大文字で打ち始めたときは、かなの入力のまま出る
+        assertEquals("Tomorrow", suggestions("Tomo").first())
+    }
+
     @Test
     fun cursorMovesInsideTheReading() {
         connection.commitText("前", 1)

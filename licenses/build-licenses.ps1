@@ -15,6 +15,9 @@ Add-Part "osakarukan" ("条件：MIT LicenseまたはApache License 2.0（使う
 [void]$out.Append((Read-Text "$root\third_party\mozc-dictionary\LICENSE") + "`n`n")
 [void]$out.Append((Read-Text "$root\third_party\mozc-dictionary\README.txt") + "`n`n")
 
+Add-Part '英単語の辞書（FrequencyWordsとSCOWLから作ったもの）' (Read-Text "$PSScriptRoot\english.txt")
+Add-Part 'SCOWL　http://wordlist.aspell.net/' (Read-Text "$root\third_party\english-words\SCOWL-Copyright.txt")
+
 $engine = "$root\third_party\karukan-engine"
 Add-Part 'karukan-engine（一部を変更）　https://github.com/togatoga/karukan' (
     (Read-Text "$engine\LICENSE-MIT") + "`n`n" + (Read-Text "$engine\THIRD_PARTY_LICENSES"))

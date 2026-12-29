@@ -8,7 +8,7 @@ import java.io.IOException
 internal object Files {
     const val MODEL = "model.gguf"
     const val DICTIONARY = "mozc.dict"
-    private val all = listOf(MODEL, "tokenizer.json", DICTIONARY)
+    private val all = listOf(MODEL, "tokenizer.json", DICTIONARY, "english.dict")
 
     /** 写したファイルの大きさの記録。 */
     private const val SIZES = "sizes"

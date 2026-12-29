@@ -318,6 +318,77 @@ fn uppercase_starts_an_english_word() {
     assert_eq!(k.press("Enter 'ka Enter"), "あRustか");
 }
 
+/// 英単語の辞書がある状態。
+fn english_keyboard() -> Keyboard {
+    let mut k = Keyboard::new(Style::MsIme);
+    let words = [
+        ("tomorrow", "tomorrow", 10),
+        ("tomato", "tomato", 900),
+        ("monday", "Monday", 10),
+    ];
+    k.engine.english = Some(Dictionary::build(words).unwrap());
+    k
+}
+
+fn offered(k: &Keyboard) -> Vec<String> {
+    let found = k.input.view().candidates;
+    found.into_iter().map(|c| c.surface).collect()
+}
+
+#[test]
+fn english_words_are_predicted_in_kana_mode() {
+    let mut k = english_keyboard();
+    k.press("'Tom");
+    assert_eq!(offered(&k), ["Tomorrow", "Tomato"]);
+    assert_eq!(k.press("Tab Enter 'ka Enter"), "Tomorrowか");
+    // 文の初めの大文字は覚えない
+    assert_eq!(k.learned(), [("tomorrow".into(), "tomorrow".into(), false)]);
+    // かなの途中の大文字では出さない
+    k.press("'aTom");
+    assert!(offered(&k).is_empty());
+}
+
+#[test]
+fn half_width_words_are_held_only_while_typed() {
+    let mut k = english_keyboard();
+    k.press("Shift+Muhenkan");
+    assert!(k.passes("1"));
+    assert!(k.passes("Space"));
+    k.press("'tom");
+    assert_eq!(k.shown(), "tom");
+    assert_eq!(offered(&k), ["tomorrow", "tomato"]);
+    // 選ばなければ、打ったとおりに入る
+    assert_eq!(k.press("Space"), "tom ");
+    assert!(k.passes("Space"));
+    assert_eq!(k.press("'it's,"), "it's,");
+    assert_eq!(k.press("'mp3."), "mp3.");
+    assert!(k.passes("."));
+    assert_eq!(k.press("'mon Tab Space"), "");
+    assert_eq!(k.press("Enter"), "Monday");
+    assert_eq!(k.press("'to Tab '!"), "tomorrow!");
+    // 消し切れば、また打った文字をアプリに渡す
+    k.press("'t Backspace");
+    assert!(k.passes("Backspace"));
+
+    k.engine.set_prediction_enabled(false);
+    assert!(k.passes("t"));
+}
+
+#[test]
+fn learned_english_words_come_first_and_can_be_disabled() {
+    let mut k = english_keyboard();
+    k.press("Shift+Muhenkan 'tom Tab Tab Enter");
+    k.press("'TOM");
+    assert_eq!(offered(&k), ["TOMATO", "TOMORROW"]);
+    k.press("Tab Ctrl+Delete");
+    assert_eq!(offered(&k), ["TOMORROW", "TOMATO"]);
+    assert_eq!(k.learned(), [("tomato".into(), "tomato".into(), true)]);
+    k.press("Escape Escape");
+    k.input.set_private(true);
+    k.press("'tom Tab Enter");
+    assert_eq!(k.learned().len(), 1);
+}
+
 #[test]
 fn predictions_are_shown_and_chosen() {
     let mut k = Keyboard::new(Style::MsIme);
@@ -493,7 +564,7 @@ fn random_keys_never_break_the_state() {
             if k.input.state() == State::Off {
                 k.press("Zenkaku");
             }
-            let expected = k.input.consumes(press);
+            let expected = k.input.consumes(&k.engine, press);
             let response = k.input.press(&mut k.engine, press).unwrap();
             assert_eq!(response.consumed, expected, "{style:?} {press:?}");
             let view = k.input.view();

@@ -1,5 +1,7 @@
 //! 公開されている辞書データから、osakarukanが読める辞書を作る。
 
+mod english;
+
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -14,6 +16,7 @@ use osakarukan_core::dictionary::Dictionary;
 const USAGE: &str = "使い方:
   osakarukan-dict mozc <出力> <dictionary00.txt ...>
   osakarukan-dict sudachi <出力> <small_lex.csv ...>
+  osakarukan-dict english <出力> <en_50k.txt> <SCOWLのフォルダー>
   osakarukan-dict check <辞書> <読みと表記のTSV>";
 
 /// 読み（ひらがな） → 表記 → コスト（小さいほど優先）と、`Word::is_partial`
@@ -37,6 +40,9 @@ fn main() -> Result<()> {
                 }
             }
             build(words, target)
+        }
+        Some("english") if inputs.len() == 2 => {
+            save(&english::read(&inputs[0], &inputs[1])?, target)
         }
         Some("check") => check(target, &inputs[0]),
         _ => bail!("{USAGE}"),
@@ -137,7 +143,11 @@ fn build(words: Words, output: &Path) -> Result<()> {
         .collect();
     // 費用が同じ表記の順を、作るたびに変えない
     words.sort_unstable();
-    Dictionary::build_marked(words)?.save(output)?;
+    save(&Dictionary::build_marked(words)?, output)
+}
+
+fn save(dictionary: &Dictionary, output: &Path) -> Result<()> {
+    dictionary.save(output)?;
     println!(
         "{:.1}MB",
         std::fs::metadata(output)?.len() as f64 / 1_000_000.0

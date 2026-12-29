@@ -44,7 +44,7 @@ New-Item -ItemType Directory -Force "$stage\model" | Out-Null
 $files = @(
     "$target\release\osakarukan-server.exe", "$target\release\osakarukan.dll", "$target\release\osakarukan-settings.exe",
     "$target\release\osakarukan-keyboard.exe",
-    "$root\models\mozc.dict", "$root\licenses\output\licenses.txt"
+    "$root\models\mozc.dict", "$root\models\english.dict", "$root\licenses\output\licenses.txt"
 )
 $files | ForEach-Object { Copy-Item -LiteralPath $_ $stage }
 Copy-Item "$root\models\model.gguf", "$root\models\tokenizer.json" "$stage\model"

@@ -243,6 +243,10 @@ impl Input {
 
     /// 打鍵の合間に変換を進めておき、変換キーを押したときの待ち時間を減らす。
     pub fn prepare(&self, engine: &Engine) -> Result<()> {
+        if self.mode == Mode::HalfAlphanumeric {
+            // 英単語は、変換せずに確定することがほとんど
+            return Ok(());
+        }
         let reading = self.reading();
         let is_done = self.prepared.as_ref().is_some_and(|(of, _)| *of == reading);
         // 長い読みは分けて変換するので、全体を進めておいても使えない
@@ -371,12 +375,14 @@ impl Input {
     }
 
     /// `press`がこのキーを処理するか。`false`ならアプリに渡すキー。
-    pub fn consumes(&self, press: Press) -> bool {
+    pub fn consumes(&self, engine: &Engine, press: Press) -> bool {
         let press = normalize(press);
         let is_idle = matches!(self.state, State::Off | State::Empty);
         let is_half = self.state == State::Empty && self.mode == Mode::HalfAlphanumeric;
-        if matches!(press.key, Key::Char(_)) && !press.ctrl {
-            return self.state != State::Off && !is_half;
+        if let (Key::Char(c), false) = (press.key, press.ctrl) {
+            // 英単語の間だけ受け取り、続きの候補を出す
+            let is_word = c.is_ascii_alphabetic() && engine.predicts_english();
+            return self.state != State::Off && (!is_half || is_word);
         }
         match self.keymap.command(self.state, press) {
             Some(Command::DisableLastCommit) => self.just_learned.is_some(),
@@ -397,7 +403,7 @@ impl Input {
     }
 
     fn handle(&mut self, engine: &mut Engine, press: Press) -> Result<Response> {
-        let is_consumed = self.consumes(press);
+        let is_consumed = self.consumes(engine, press);
         let learned = self.just_learned.take();
         if !is_consumed {
             // ほかの場所での入力と比べないようにする
@@ -408,6 +414,9 @@ impl Input {
         let press = normalize(press);
         if let (Key::Char(c), false) = (press.key, press.ctrl) {
             return self.type_char(engine, c);
+        }
+        if press == Press::new(Key::Space) && self.is_half_word() {
+            return Ok(Response::commit(self.commit_all(engine)? + " "));
         }
         let mut command = self.keymap.command(self.state, press);
         if command.is_none() && self.state == State::Predicting {
@@ -446,6 +455,16 @@ impl Input {
             }
             commit = self.commit_all(engine)?;
         }
+        if self.mode == Mode::HalfAlphanumeric {
+            // 単語の外の記号や数字は、未確定にしない
+            let is_inside = self.is_half_word() && (c.is_ascii_digit() || c == '\'');
+            let is_outside = !c.is_ascii_alphabetic() && !is_inside;
+            if is_outside && (self.letters.is_empty() || self.is_half_word()) {
+                commit += &self.commit_all(engine)?;
+                commit.push(c);
+                return Ok(Response::commit(commit));
+            }
+        }
         if self.mode.is_kana() && !self.word && !c.is_ascii_uppercase() {
             self.pending.push(c);
             self.pending_near.push(near);
@@ -468,6 +487,23 @@ impl Input {
         self.state = State::Typing;
         self.refresh_predictions(engine)?;
         Ok(Response::commit(commit))
+    }
+
+    /// 半角の英数字の入力で、英単語を打っている途中か。
+    fn is_half_word(&self) -> bool {
+        self.state == State::Typing
+            && self.mode == Mode::HalfAlphanumeric
+            && self.english().is_some()
+    }
+
+    /// 英字で打っている語。かなや全角の文字が混ざっていれば`None`。
+    fn english(&self) -> Option<String> {
+        if !self.word && self.mode != Mode::HalfAlphanumeric || !self.pending.is_empty() {
+            return None;
+        }
+        let typed = self.reading();
+        let is_english = !typed.is_empty() && typed.chars().all(|c| c.is_ascii_graphic());
+        is_english.then_some(typed)
     }
 
     /// 数字キーで選んだ候補の位置。候補の一覧が出ていなければ`None`。
@@ -816,7 +852,13 @@ impl Input {
         self.predictions.clear();
         self.whole = None;
         self.selected = 0;
-        if self.word || !self.mode.is_kana() || self.cursor < self.letters.len() {
+        if self.cursor < self.letters.len() {
+            return Ok(());
+        }
+        if let Some(typed) = self.english() {
+            self.predictions = engine.predict_english(&typed)?;
+        }
+        if self.word || !self.mode.is_kana() {
             return Ok(());
         }
         let expansions = self.romaji.pending_expansions(&self.pending);
@@ -937,6 +979,13 @@ impl Input {
             }
             State::Predicting => {
                 let prediction = self.predictions[self.selected].clone();
+                if self.english().is_some() {
+                    self.just_learned =
+                        engine.commit_english(&prediction.reading, self.is_private())?;
+                    self.unlink();
+                    self.reset();
+                    return Ok(prediction.surface);
+                }
                 self.just_learned = engine.commit_prediction(&prediction, self.is_private())?;
                 vec![Segment::plain(
                     &prediction.reading,
@@ -1254,9 +1303,12 @@ impl Input {
         if self.state == State::Predicting {
             let prediction = &self.predictions[self.selected];
             if prediction.source == Source::Learned {
-                let segment =
-                    Segment::plain(&prediction.reading, prediction.surface.clone(), false);
-                engine.disable(&segment, &prediction.surface)?;
+                let (reading, surface) = match self.english() {
+                    Some(_) => (prediction.reading.to_ascii_lowercase(), &prediction.reading),
+                    None => (prediction.reading.clone(), &prediction.surface),
+                };
+                let segment = Segment::plain(&reading, surface.clone(), false);
+                engine.disable(&segment, surface)?;
                 self.drop_candidates_ahead();
                 self.state = State::Typing;
                 self.refresh_predictions(engine)?;

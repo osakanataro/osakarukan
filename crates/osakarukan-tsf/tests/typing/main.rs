@@ -58,6 +58,7 @@ const FOCUSED: GUID = GUID::from_u128(0x6576c92d_5eeb_4d70_a74f_411279ab1cb5);
 const ZENKAKU: u16 = 0xF3;
 const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
+const EISU: u16 = 0xF0;
 const ESCAPE: u16 = 0x1B;
 const TAB: u16 = 0x09;
 const DOWN: u16 = 0x28;
@@ -437,7 +438,10 @@ fn types_into_an_application_without_registration() {
     std::fs::copy(&model, folder.join("model/model.gguf")).unwrap();
     let tokenizer = model.with_file_name("tokenizer.json");
     std::fs::copy(tokenizer, folder.join("model/tokenizer.json")).unwrap();
-    std::fs::copy(variable("OSAKARUKAN_DICT"), folder.join("mozc.dict")).unwrap();
+    let dictionary = variable("OSAKARUKAN_DICT");
+    std::fs::copy(&dictionary, folder.join("mozc.dict")).unwrap();
+    let english = dictionary.with_file_name("english.dict");
+    std::fs::copy(english, folder.join("english.dict")).unwrap();
     // 変換プロセスに引き継がれ、学習の保存先がテスト用のフォルダーになる
     unsafe { std::env::set_var("LOCALAPPDATA", &folder) };
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
@@ -537,6 +541,24 @@ fn types_into_an_application_without_registration() {
     app.type_keys("u");
     assert_eq!(app.text(), format!("{before}う"));
     assert!(app.key(ESCAPE));
+    assert_eq!(app.text(), before);
+
+    // 半角の英字では、単語の間だけ下線を付け、続きを候補に出す
+    assert!(app.key(EISU));
+    assert!(!app.key(SPACE));
+    app.type_keys("tomo");
+    assert_eq!(app.text(), format!("{before}tomo"));
+    assert!(app.key(TAB) && app.key(ENTER));
+    assert_eq!(app.text(), format!("{before}tomorrow"));
+    app.type_keys("xyz");
+    assert!(app.key(SPACE));
+    let typed = format!("{before}tomorrowxyz ");
+    assert_eq!(app.text(), typed);
+    assert!(!app.key(SPACE));
+    assert!(app.key(EISU));
+    let length = |text: &str| text.encode_utf16().count() as i32;
+    app.choose(length(&before), length(&typed));
+    clear(&app);
     assert_eq!(app.text(), before);
 
     // 候補から選ぶと学習し、次は先頭に印付きで出る

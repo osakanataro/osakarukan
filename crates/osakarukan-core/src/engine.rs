@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::Result;
 use karukan_engine::RomajiConverter;
 
+use crate::dictionary::Dictionary;
 use crate::learning::{Clause, Learning};
 use crate::predict::{self, Prediction, Words};
 use crate::revision::Slip;
@@ -26,6 +27,8 @@ pub struct Engine {
     pub converter: Converter,
     pub learning: Option<Learning>,
     pub user: Option<UserDictionary>,
+    /// 英字を打つ間の予測に使う英単語。なければ、その予測を出さない。
+    pub english: Option<Dictionary>,
     prediction: bool,
     correction: bool,
     following: bool,
@@ -41,6 +44,7 @@ impl Engine {
             converter,
             learning: None,
             user: None,
+            english: None,
             prediction: true,
             correction: false,
             following: false,
@@ -254,6 +258,26 @@ impl Engine {
     ) -> Result<Option<u64>> {
         let clause = Clause::new(prediction.reading.as_str(), prediction.surface.as_str());
         self.learn(&[clause], private)
+    }
+
+    /// 英字を打つ間に、続きの候補を出すか。
+    pub(crate) fn predicts_english(&self) -> bool {
+        self.prediction && self.english.is_some()
+    }
+
+    /// 英字で打っている途中の語の続き。
+    pub(crate) fn predict_english(&self, typed: &str) -> Result<Vec<Prediction>> {
+        match &self.english {
+            Some(words) if self.prediction => {
+                predict::english(typed, words, self.learning.as_ref(), predict::DEFAULT_LIMIT)
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// 選んだ英単語を学習する。文の初めの大文字などは覚えない。
+    pub(crate) fn commit_english(&mut self, word: &str, private: bool) -> Result<Option<u64>> {
+        self.learn(&[Clause::new(word.to_ascii_lowercase(), word)], private)
     }
 
     fn learn(&mut self, clauses: &[Clause], private: bool) -> Result<Option<u64>> {

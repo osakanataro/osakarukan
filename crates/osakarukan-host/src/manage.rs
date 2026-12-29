@@ -5,6 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use osakarukan_core::dictionary::Dictionary;
 use osakarukan_core::engine::Engine;
 use osakarukan_core::file;
 use osakarukan_core::input::Input;
@@ -24,6 +25,9 @@ use crate::models::{BUNDLED, Models};
 
 /// 一覧で一度に送る件数。残りは検索で絞り込む。
 const MAX_ITEMS: usize = 1000;
+
+/// 英単語の辞書。変換の辞書と同じフォルダーに置く。
+const ENGLISH: &str = "english.dict";
 
 /// 読み込んだ調整ファイルを置く名前。
 const TUNING: &str = "tuning.txt";
@@ -52,6 +56,8 @@ impl Store {
     ) -> Result<(Self, Engine)> {
         let (models, converter) = Models::open(model, dictionary, &folder, threads)?;
         let mut engine = Engine::new(converter);
+        // なくても、変換はできる
+        engine.english = Dictionary::open(&dictionary.with_file_name(ENGLISH)).ok();
         let settings = Settings::load(&folder.join("settings.txt"));
         let text = std::fs::read_to_string(folder.join(TUNING)).ok();
         let tuning = text.and_then(|text| Tuning::parse(&text).ok());

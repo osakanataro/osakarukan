@@ -1,0 +1,17 @@
+英字を打つ間の予測に使う辞書（english.dict）は、次の2つから作りました。
+
+FrequencyWords
+作者：Hermit Dave
+配布元：https://github.com/hermitdave/FrequencyWords
+条件：クリエイティブ・コモンズ 表示 - 継承 4.0 国際（CC BY-SA 4.0）
+https://creativecommons.org/licenses/by-sa/4.0/deed.ja
+https://creativecommons.org/licenses/by-sa/4.0/legalcode.ja
+OpenSubtitles 2018（http://opus.nlpl.eu/OpenSubtitles2018.php、元の字幕は http://www.opensubtitles.org/）から数えたものです。
+
+SCOWL
+作者：Kevin Atkinsonほか
+配布元：http://wordlist.aspell.net/
+条件：下の「SCOWL」にあります。
+
+変更：FrequencyWordsの語のうちSCOWLにあるつづりだけを残し、大文字の使い分けを直し、SCOWLの語を補い、下品な語などを除いて、osakarukanの形式に変換しました。
+この辞書は、CC BY-SA 4.0で利用できます。
