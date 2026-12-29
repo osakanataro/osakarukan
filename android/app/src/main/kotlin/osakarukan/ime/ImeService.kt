@@ -63,9 +63,13 @@ class ImeService : InputMethodService() {
         isAllowed = isJapaneseField(attribute.inputType)
         if (Host.state == Host.State.FAILED) Host.load(this)
         isPrivate = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
-        // 画面の回転などで同じ欄が始め直されたら、アプリに残る文字を終えてから、続きを打てるようにする
-        if (restarting) composer.finish()
-        if (Host.state == Host.State.READY) composer.reset()
+        // 画面の回転や、打つたびに文字を入れ直すアプリでは、同じ欄が始め直される。続けられなければ、
+        // アプリに残る文字を終えてから、次の文字を打てるようにする
+        val isReady = Host.state == Host.State.READY
+        if (!(restarting && isAllowed && isReady && composer.resume())) {
+            if (restarting) composer.finish()
+            if (isReady) composer.reset()
+        }
         anchor = null
         area?.anchor = null
         if (isAllowed) {
@@ -213,6 +217,12 @@ class ImeService : InputMethodService() {
             isAllowed = isAllowed,
             action = action?.toString() ?: "改行",
         )
+        // 続きを打つときは、作り直された帯にも候補を出す
+        val screen = composer.screen
+        if (restarting && composer.isComposing && screen != null) {
+            show(screen)
+            Host.afterKey(if (isWaiting) ::suggest else null)
+        }
     }
 
     override fun onKeyUp(code: Int, event: KeyEvent): Boolean =

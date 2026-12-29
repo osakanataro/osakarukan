@@ -18,6 +18,20 @@ internal class Composer(
     var isComposing = false
         private set
 
+    /** 最後に受け取った画面の内容。 */
+    var screen: Screen? = null
+        private set
+
+    /** アプリに入れた未確定の文字と、その中でのカーソルの位置。 */
+    private var written = ""
+    private var caret = 0
+
+    /** 未確定の範囲を知らせるアプリ。 */
+    private var tellsRange = false
+
+    /** 未確定の範囲がないと知らされた。遅れて届いた前の知らせか、アプリが未確定の印を外したかのどちらか。 */
+    private var isInDoubt = false
+
     /** 最後に確定した文字。カーソルがその直後にあるかを調べる。 */
     private var last = ""
 
@@ -28,6 +42,7 @@ internal class Composer(
      */
     fun press(key: String, near: List<Near>? = null): Boolean {
         val connection = connection() ?: return false
+        if (isInDoubt) recover(connection)
         var reply = send(if (near == null) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
         if (reply.again == Again.Ask) {
             reply = reconvert(connection) ?: return false
@@ -47,13 +62,50 @@ internal class Composer(
     /** 入力先が変わったとき。未確定の文字を次の入力先に持ち込まない。 */
     fun reset() {
         isComposing = false
+        isInDoubt = false
+        tellsRange = false
         last = ""
         discard()
     }
 
+    /**
+     * 同じ欄の入力が始め直されたとき。打つたびに文字を入れ直すアプリや、画面の回転で起きる。
+     *
+     * 未確定の文字がカーソルの所に残っていれば、続きを打てるようにして`true`を返す。
+     */
+    fun resume(): Boolean {
+        val connection = connection() ?: return false
+        if (!isComposing || mark(connection) != true) return false
+        isInDoubt = false
+        return true
+    }
+
+    /** アプリが未確定の印を外していたら、付け直す。そのまま次の文字を入れると、同じ文字が重なる。 */
+    private fun recover(connection: InputConnection) {
+        isInDoubt = false
+        if (mark(connection) == false && tellsRange) finish()
+    }
+
+    /**
+     * 入れた文字がカーソルの所に残っていれば、未確定の範囲にする。なければ`false`、分からなければ`null`。
+     *
+     * 大文字に直すアプリがあるので、大文字と小文字は区別しない。
+     */
+    private fun mark(connection: InputConnection): Boolean? {
+        val field = connection.getExtractedText(ExtractedTextRequest(), 0) ?: return null
+        val text = field.text?.toString() ?: return null
+        val start = field.selectionEnd - caret
+        val end = start + written.length
+        if (field.selectionStart != field.selectionEnd || start < 0 || end > text.length) return false
+        if (!text.substring(start, end).equals(written, ignoreCase = true)) return false
+        return if (connection.setComposingRegion(field.startOffset + start, field.startOffset + end)) true else null
+    }
+
     /** 利用者が、未確定の文字の外にカーソルを移したとき。見えている文字はそのまま残す。 */
     fun selectionChanged(start: Int, end: Int, composingStart: Int, composingEnd: Int) {
-        // 前のキーについての通知が遅れて届くことがあるので、範囲が分からないときは何もしない
+        // 前のキーについての通知が遅れて届くことがあるので、範囲が分からないときは、次のキーで確かめる
+        if (composingStart >= 0) tellsRange = true
+        isInDoubt = isComposing && composingStart < 0
         val isOutside = composingStart >= 0 && (start < composingStart || end > composingEnd)
         if (isOutside) finish()
         if (!isComposing && last.isNotEmpty() && hasMoved(start, end)) reset()
@@ -84,11 +136,17 @@ internal class Composer(
     private fun lost() {
         if (isComposing) connection()?.finishComposingText()
         isComposing = false
-        show(Screen(on = false, emptyList(), 0, emptyList(), null, 0, 0))
+        isInDoubt = false
+        present(Screen(on = false, emptyList(), 0, emptyList(), null, 0, 0))
     }
 
     private fun discard() {
-        request(Protocol.DISCARD)?.let { show(Protocol.reply(it).screen) }
+        request(Protocol.DISCARD)?.let { present(Protocol.reply(it).screen) }
+    }
+
+    private fun present(screen: Screen) {
+        this.screen = screen
+        show(screen)
     }
 
     /** アプリの文字を調べて、再変換を頼む。できなければ`null`。 */
@@ -117,7 +175,9 @@ internal class Composer(
             if (parts.isNotEmpty()) {
                 connection.setComposingText(styled(parts), 1)
                 isComposing = true
-                moveCursor(connection, reply.screen)
+                written = parts.joinToString("") { it.text }
+                caret = caret(reply.screen, written)
+                if (caret < written.length) moveCursor(connection)
             } else if (isComposing) {
                 connection.setComposingText("", 1)
                 connection.finishComposingText()
@@ -126,7 +186,7 @@ internal class Composer(
         } finally {
             connection.endBatchEdit()
         }
-        show(reply.screen)
+        present(reply.screen)
         return true
     }
 
@@ -160,14 +220,18 @@ internal class Composer(
         return text
     }
 
-    /** 読みの途中を直しているときは、カーソルをその位置に出す。変換中は末尾のままにする。 */
-    private fun moveCursor(connection: InputConnection, screen: Screen) {
-        val text = screen.parts.joinToString("") { it.text }
+    /** 未確定の文字の中で、カーソルを出す位置。読みの途中を直しているときのほかは、末尾にする。 */
+    private fun caret(screen: Screen, text: String): Int {
         val count = text.codePointCount(0, text.length)
-        if (screen.parts.any { it.focused } || screen.cursor >= count) return
+        if (screen.parts.any { it.focused } || screen.cursor >= count) return text.length
+        return text.offsetByCodePoints(0, screen.cursor)
+    }
+
+    /** カーソルを、[written]の中の[caret]に移す。 */
+    private fun moveCursor(connection: InputConnection) {
         val field = connection.getExtractedText(ExtractedTextRequest(), 0) ?: return
         val end = field.startOffset + field.selectionEnd
-        val position = end - text.length + text.offsetByCodePoints(0, screen.cursor)
+        val position = end - written.length + caret
         connection.setSelection(position, position)
     }
 

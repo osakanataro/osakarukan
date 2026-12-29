@@ -1,11 +1,13 @@
 package osakarukan.ime
 
 import android.app.Application
+import android.graphics.Insets
 import android.graphics.Matrix
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.CursorAnchorInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -110,6 +112,25 @@ class CandidateAreaTest {
         area.clear()
         layout()
         assertEquals(bar, area.touchable)
+    }
+
+    /** 横向きで、戻るボタンやカメラの穴が左右にあるとき。 */
+    @Test
+    fun candidatesAvoidTheSidesOfTheScreen() {
+        val sides = Insets.of(150, 0, 90, 0)
+        val insets = WindowInsets.Builder().setInsets(WindowInsets.Type.displayCutout(), sides).build()
+        val before = show(screen(0), info(0f))
+        area.dispatchApplyWindowInsets(insets)
+        layout()
+        assertEquals(150, area.touchable.left)
+        assertEquals(before.width(), area.touchable.width())
+        area.anchor = CursorAnchorInfo.Builder().setMatrix(Matrix()).setInsertionMarkerLocation(
+            1190f, 200f, 225f, 230f, CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION,
+        ).build()
+        layout()
+        assertEquals(1200 - 90, area.touchable.right)
+        show(screen(0), null)
+        assertEquals(listOf(150, 90), area.getChildAt(0).let { listOf(it.paddingLeft, it.paddingRight) })
     }
 
     @Test

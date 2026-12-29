@@ -276,6 +276,74 @@ class ComposerTest {
         assertEquals("あ", composing)
     }
 
+    /** 打つたびに[change]で文字を書き換えるアプリで、[keys]を打つ。 */
+    private fun typeInto(keys: String, change: () -> Unit) {
+        for (key in keys) {
+            type("$key")
+            change()
+        }
+    }
+
+    /** 打つたびに`setText`で入れ直すアプリでは、同じ欄の入力が毎回始め直される。 */
+    @Test
+    fun romajiContinuesWhenTheApplicationSetsTheTextAgain() {
+        for (upper in listOf(false, true)) {
+            editor.setText("")
+            typeInto("nihongo") {
+                val new = if (upper) text.uppercase() else text
+                editor.setText(new)
+                editor.setSelection(new.length)
+                connection = editor.onCreateInputConnection(EditorInfo())
+                assertTrue(composer.resume())
+            }
+            assertEquals("にほんご", text)
+            assertEquals("にほんご", composing)
+            composer.press("Space")
+            composer.press("Enter")
+            assertEquals("日本語", text)
+        }
+    }
+
+    /** アプリが未確定の印だけを外しても、同じ文字が重ならない。 */
+    @Test
+    fun textIsNotRepeatedWhenTheApplicationDropsTheMark() {
+        editor.setText("前後")
+        editor.setSelection(1)
+        composer.reset()
+        typeInto("kaki") {
+            BaseInputConnection.removeComposingSpans(editor.text)
+            composer.selectionChanged(editor.selectionStart, editor.selectionEnd, -1, -1)
+        }
+        assertEquals("前かき後", text)
+        // 読みの途中にカーソルがあるとき
+        composer.press("Left")
+        BaseInputConnection.removeComposingSpans(editor.text)
+        composer.selectionChanged(editor.selectionStart, editor.selectionEnd, -1, -1)
+        type("a")
+        assertEquals("前かあき後", text)
+        assertEquals("かあき", composing)
+    }
+
+    /** アプリが文字を消した後に、消えた文字を入れ直さない。 */
+    @Test
+    fun textRemovedByTheApplicationDoesNotComeBack() {
+        type("ka")
+        composer.selectionChanged(1, 1, 0, 1)
+        editor.text.clear()
+        composer.selectionChanged(0, 0, -1, -1)
+        type("a")
+        assertEquals("あ", text)
+
+        // 始め直された欄に別の文字があれば、続きにしない
+        editor.setText("別")
+        editor.setSelection(1)
+        connection = editor.onCreateInputConnection(EditorInfo())
+        assertFalse(composer.resume())
+        composer.finish()
+        type("i")
+        assertEquals("別い", text)
+    }
+
     @Test
     fun privateFieldsAreNotLearned() {
         Engine.setPrivate(true)

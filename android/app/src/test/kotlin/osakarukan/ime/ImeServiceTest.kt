@@ -150,6 +150,24 @@ class ImeServiceTest {
         field.service.onStartInputView(info, true)
         field.type("a")
         assertEquals("きょうあ", "${field.editor.text}")
+
+        // 始め直された後も、候補が出て、続きを変換できる
+        field.press("Backspace")
+        field.service.onStartInput(info, true)
+        field.service.onStartInputView(info, true)
+        settle()
+        assertEquals("今日", "${field.panel.candidates().first().text}")
+        field.press("Space")
+        field.press("Enter")
+        assertEquals("今日", "${field.editor.text}")
+
+        // パスワードの欄に変わっていたら、続けない
+        field.type("a")
+        info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        field.service.onStartInput(info, true)
+        field.service.onStartInputView(info, true)
+        field.type("k")
+        assertEquals("今日あk", "${field.editor.text}")
     }
 
     /** よく続けて使う語が、確定した直後に出る。触れると入り、カーソルを移すと消える。 */

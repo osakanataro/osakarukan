@@ -1,9 +1,11 @@
 package osakarukan.ime
 
+import android.graphics.Insets
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.widget.TextView
 import java.time.Duration
 import org.junit.Assert.assertEquals
@@ -15,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = android.app.Application::class, qualifiers = "w600dp-h960dp")
@@ -294,6 +297,66 @@ class SoftKeyboardTest {
             assertEquals(minOf(screen, SoftKeyboard.MAX_WIDTH), panel.keyboard.width)
             assertEquals((screen - panel.keyboard.width) / 2, panel.keyboard.left)
             assertEquals(panel.keyboard.left, panel.getChildAt(0).paddingLeft)
+        }
+    }
+
+    /** 横向きでは、戻るボタンやカメラの穴が左右に来ることがある。 */
+    @Test
+    fun keysAvoidTheSidesOfTheScreen() {
+        val context = RuntimeEnvironment.getApplication()
+        val panel = SoftPanel(context, {}, { _, _ -> })
+        val insets = WindowInsets.Builder()
+            .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 90, 0))
+            .setInsets(WindowInsets.Type.displayCutout(), Insets.of(40, 0, 0, 0))
+            .build()
+        panel.dispatchApplyWindowInsets(insets)
+        val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY), free)
+        panel.layout(0, 0, WIDTH, panel.measuredHeight)
+        for (view in listOf(panel.getChildAt(0), panel.keyboard)) {
+            assertEquals(listOf(40, WIDTH - 90), listOf(view.left, view.right))
+        }
+    }
+
+    /** 端末の文字を大きくしても、キーの文字が欠けない。 */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h740dp-xhdpi")
+    fun largeLettersFitOnAPhone() = lettersFit()
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w740dp-h360dp-land-xhdpi")
+    fun largeLettersFitOnAPhoneOnItsSide() = lettersFit()
+
+    private fun lettersFit() {
+        val context = RuntimeEnvironment.getApplication()
+        val screen = context.resources.displayMetrics.widthPixels
+        var normal = 0f
+        for (scale in listOf(1f, 1.3f, 2f)) {
+            RuntimeEnvironment.setFontScale(scale)
+            val keyboard = SoftKeyboard(context, CandidateStyle(context), { _, _ -> })
+            for (page in listOf(SoftKeys.LETTERS, SoftKeys.SYMBOLS, SoftKeys.MORE)) {
+                keyboard.look = SoftKeys.Look(page = page, isOn = true)
+                val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                keyboard.measure(View.MeasureSpec.makeMeasureSpec(screen, View.MeasureSpec.EXACTLY), free)
+                keyboard.layout(0, 0, screen, keyboard.measuredHeight)
+                for (index in 0 until keyboard.childCount) {
+                    val key = keyboard.getChildAt(index) as TextView
+                    val metrics = key.paint.fontMetrics
+                    assertEquals("${key.text} $scale", 0, key.layout.getEllipsisCount(0))
+                    assertTrue("${key.text} $scale", metrics.bottom - metrics.top <= key.height + 0.5f)
+                }
+            }
+            // 長いボタン名は、読める大きさのまま省略する
+            keyboard.look = SoftKeys.Look(action = "メッセージを送信する")
+            val action = keyboard.getChildAt(keyboard.childCount - 1) as TextView
+            assertTrue(action.textSize >= 12 * context.resources.displayMetrics.density)
+            keyboard.look = SoftKeys.Look(isOn = true)
+            // 入る限り、端末の設定に合わせて大きくする
+            val size = (keyboard.getChildAt(0) as TextView).textSize
+            if (scale == 1f) normal = size
+            assertTrue(size >= normal)
         }
     }
 

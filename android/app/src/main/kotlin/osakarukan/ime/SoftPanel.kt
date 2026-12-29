@@ -2,9 +2,27 @@ package osakarukan.ime
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Rect
+import android.os.Build
 import android.view.Gravity
 import android.view.WindowInsets
 import android.widget.LinearLayout
+
+/** 画面の左右と下の端で、ボタンやカメラの穴に重なる幅。 */
+internal fun edges(insets: WindowInsets): Rect {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val sides = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+        return Rect(sides.left, 0, sides.right, sides.bottom)
+    }
+    val hole = insets.displayCutout
+    @Suppress("DEPRECATION")
+    return Rect(
+        maxOf(insets.systemWindowInsetLeft, hole?.safeInsetLeft ?: 0),
+        0,
+        maxOf(insets.systemWindowInsetRight, hole?.safeInsetRight ?: 0),
+        maxOf(insets.systemWindowInsetBottom, hole?.safeInsetBottom ?: 0),
+    )
+}
 
 /** 画面キーボードと、その上の候補の帯。帯はいつも出しておき、アプリの画面が動かないようにする。 */
 @SuppressLint("ViewConstructor")
@@ -49,23 +67,22 @@ internal class SoftPanel(
 
     /** 横に長い画面では、候補もキーの真上にそろえる。 */
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        val rest = MeasureSpec.getSize(widthSpec) - style.pixels(SoftKeyboard.MAX_WIDTH)
+        val rest = MeasureSpec.getSize(widthSpec) - paddingLeft - paddingRight - style.pixels(SoftKeyboard.MAX_WIDTH)
         val side = (rest / 2).coerceAtLeast(0)
         if (bar.paddingLeft != side) bar.setPadding(side, 0, side, 0)
         super.onMeasure(widthSpec, heightSpec)
     }
 
     /**
-     * 画面の下端の、戻るボタンなどに重ならないようにする。
+     * 画面の端の、戻るボタンやカメラの穴に重ならないようにする。ボタンは、横向きでは左右に出ることがある。
      *
      * 物理キーボードを外した直後などは、配置の途中で知らせが届く。そのときの配置のやり直しは
      * 無視されて、一番下の段が隠れたままになるので、終わってからもう一度頼む。
      */
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        @Suppress("DEPRECATION")
-        val bottom = insets.systemWindowInsetBottom
-        if (paddingBottom != bottom) {
-            setPadding(0, 0, 0, bottom)
+        val edges = edges(insets)
+        if (Rect(paddingLeft, 0, paddingRight, paddingBottom) != edges) {
+            setPadding(edges.left, 0, edges.right, edges.bottom)
             post(::requestLayout)
         }
         return super.onApplyWindowInsets(insets)

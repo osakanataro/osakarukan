@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -107,7 +108,6 @@ internal class SoftKeyboard(
         view.maxLines = 1
         view.ellipsize = TextUtils.TruncateAt.END
         view.setTextColor(style.textColor)
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (key.isCharacter) 22f else 16f)
         val isLit = if (isDivider) look.isResizing else key.name == SoftKeys.SHIFT && look.shift != Shift.OFF
         view.background = style.key(isSpecial = !key.isCharacter && key.name != "Space", isLit)
         view.isEnabled = key.name != SoftKeys.MODE || look.isAllowed
@@ -122,6 +122,24 @@ internal class SoftKeyboard(
         // 横に長い画面では、キーが平たく、遠くなりすぎないようにする
         val width = MeasureSpec.getSize(widthSpec).coerceAtMost(style.pixels(MAX_WIDTH))
         setMeasuredDimension(width, rowHeight * rowCount)
+        // 文字の大きさは、配置の前に決めておく
+        place(width)
+    }
+
+    /**
+     * 端末の文字の大きさに合わせる。キーに入りきらなければ、入る大きさにする。
+     *
+     * アプリが決めた長いボタン名は、小さくしすぎず、終わりを省く。
+     */
+    private fun fit(view: KeyView, width: Int, height: Int) {
+        val size = if (view.key.isCharacter) 22f else 16f
+        val wanted = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, resources.displayMetrics)
+        val paint = TextPaint(view.paint).apply { textSize = wanted }
+        val metrics = paint.fontMetrics
+        val wide = paint.measureText(view.text.toString()).coerceAtLeast(1f)
+        val narrowed = (width * FILLED / wide).coerceAtLeast(style.pixels(MIN_LETTER) / wanted)
+        val scale = minOf(1f, height / (metrics.bottom - metrics.top), narrowed)
+        if (scale > 0) view.setTextSize(TypedValue.COMPLEX_UNIT_PX, wanted * scale)
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = place(right - left)
@@ -136,6 +154,7 @@ internal class SoftKeyboard(
                 view.end = end
                 val keyWidth = (end - x).toInt() - 2 * gap
                 val height = rowHeight - 2 * gap
+                fit(view, keyWidth, height)
                 view.measure(
                     MeasureSpec.makeMeasureSpec(keyWidth.coerceAtLeast(0), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(height.coerceAtLeast(0), MeasureSpec.EXACTLY),
@@ -225,6 +244,7 @@ internal class SoftKeyboard(
         choices = view.key.choices.mapIndexed { index, key ->
             KeyView(key).also {
                 fill(it, key)
+                fit(it, size, height)
                 it.measure(
                     MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY),
@@ -337,6 +357,12 @@ internal class SoftKeyboard(
         /** 横幅の上限（dp）。 */
         const val MAX_WIDTH = 960
         private const val GAP = 3
+
+        /** 大きすぎる文字を縮めるときの、キーの幅に対する割合。 */
+        private const val FILLED = 0.96f
+
+        /** 幅に合わせて縮めるときの、文字の大きさの下限（dp）。 */
+        private const val MIN_LETTER = 12
 
         /** 長押しで選ぶ文字の幅の下限（dp）。 */
         private const val MIN_CHOICE = 48

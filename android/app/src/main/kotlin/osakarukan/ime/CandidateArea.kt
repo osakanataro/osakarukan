@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.CursorAnchorInfo
 
 /**
@@ -26,6 +27,9 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
     private var isEmpty = true
     private var isFloating = false
     private val origin = IntArray(2)
+
+    /** 画面の端の、ボタンやカメラの穴に重なる幅。左右だけを使う。 */
+    private var edges = Rect()
 
     /** 画面全体を使える。`false`なら、下端の帯だけを出す。 */
     var isFull = true
@@ -87,6 +91,16 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
 
     private fun bounds(view: View) = Rect(view.left, view.top, view.right, view.bottom)
 
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        val new = edges(insets)
+        if (edges != new) {
+            edges = new
+            bar.setPadding(new.left, 0, new.right, 0)
+            post(::requestLayout)
+        }
+        return super.onApplyWindowInsets(insets)
+    }
+
     override fun onMeasure(widthSpec: Int, heightSpec: Int) {
         val width = MeasureSpec.getSize(widthSpec)
         val height = when (MeasureSpec.getMode(heightSpec)) {
@@ -95,7 +109,8 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         }
         val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
         bar.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), free)
-        list.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), free)
+        val inside = (width - edges.left - edges.right).coerceAtLeast(0)
+        list.measure(MeasureSpec.makeMeasureSpec(inside, MeasureSpec.AT_MOST), free)
         setMeasuredDimension(width, if (isFull) height else bar.measuredHeight.coerceAtMost(height))
     }
 
@@ -117,10 +132,12 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
     private fun placeList(width: Int, height: Int): Boolean {
         val line = anchor?.let { line(it, offset) } ?: return false
         getLocationOnScreen(origin)
-        line.offset(-origin[0].toFloat(), -origin[1].toFloat())
+        line.offset(-origin[0].toFloat() - edges.left, -origin[1].toFloat())
+        val inside = width - edges.left - edges.right
         for (columns in 1..MAX_COLUMNS) {
             val size = list.size(columns)
-            val place = place(line, size.x, size.y, width, height, style.pixels(GAP)) ?: continue
+            val place = place(line, size.x, size.y, inside, height, style.pixels(GAP)) ?: continue
+            place.offset(edges.left, 0)
             list.layout(place, columns)
             return true
         }
