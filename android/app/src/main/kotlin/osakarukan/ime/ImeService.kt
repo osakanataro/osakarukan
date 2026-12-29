@@ -182,6 +182,8 @@ class ImeService : InputMethodService() {
             "Right" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
             "Enter" -> if (!sendDefaultEditorAction(true)) sendKeyChar('\n')
             "Space" -> currentInputConnection?.commitText(" ", 1)
+            // 変換の途中だけのキー
+            SoftKeys.SHORTEN, SoftKeys.LENGTHEN -> Unit
             else -> currentInputConnection?.commitText(name, 1)
         }
     }

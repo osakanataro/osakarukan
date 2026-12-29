@@ -52,7 +52,8 @@ internal class SoftKeyboard(
     private var shiftedAt = 0L
 
     var look = Look()
-        set(value) {
+        set(new) {
+            val value = new.copy(isResizing = new.isResizing && new.isConverting)
             if (field == value) return
             // 同じ場所が別のキーになるので、押している途中のキーは打たない
             if (field.page != value.page) release()
@@ -100,13 +101,14 @@ internal class SoftKeyboard(
     private fun fill(view: KeyView, key: SoftKey) {
         view.key = key
         view.text = key.label
-        view.contentDescription = NAMES[key.name] ?: key.label
+        val isDivider = key.name == SoftKeys.SHIFT && look.isConverting
+        view.contentDescription = if (isDivider) "文節の区切りを変える" else NAMES[key.name] ?: key.label
         view.gravity = Gravity.CENTER
         view.maxLines = 1
         view.ellipsize = TextUtils.TruncateAt.END
         view.setTextColor(style.textColor)
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (key.isCharacter) 22f else 16f)
-        val isLit = key.name == SoftKeys.SHIFT && look.shift != Shift.OFF
+        val isLit = if (isDivider) look.isResizing else key.name == SoftKeys.SHIFT && look.shift != Shift.OFF
         view.background = style.key(isSpecial = !key.isCharacter && key.name != "Space", isLit)
         view.isEnabled = key.name != SoftKeys.MODE || look.isAllowed
         view.alpha = if (view.isEnabled) 1f else 0.4f
@@ -305,7 +307,7 @@ internal class SoftKeyboard(
 
     private fun type(key: SoftKey, near: List<Near>) {
         when (key.name) {
-            SoftKeys.SHIFT -> shift()
+            SoftKeys.SHIFT -> if (look.isConverting) look = look.copy(isResizing = !look.isResizing) else shift()
             SoftKeys.LETTERS, SoftKeys.SYMBOLS, SoftKeys.MORE ->
                 look = look.copy(page = key.name, shift = Shift.OFF)
             else -> {
@@ -361,6 +363,8 @@ internal class SoftKeyboard(
             "Backspace" to "1文字削除",
             "Left" to "左へ",
             "Right" to "右へ",
+            SoftKeys.SHORTEN to "文節を短く",
+            SoftKeys.LENGTHEN to "文節を長く",
         )
     }
 }

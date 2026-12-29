@@ -372,6 +372,7 @@ impl State {
             is_on: self.screen.on && is_allowed,
             is_allowed,
             is_composing: !self.screen.parts.is_empty(),
+            is_converting: self.screen.parts.iter().any(|part| part.focused),
             enter: match field {
                 Field::Search => "検索",
                 Field::Url => "移動",
@@ -549,7 +550,12 @@ impl State {
         canvas.clip(None);
         canvas.text("✕", self.close(), colors.note, 16.0 * scale);
 
-        let is_shifted = self.board.look().shift != Shift::Off;
+        let look = self.board.look();
+        let is_shifted = if look.is_converting {
+            look.is_resizing
+        } else {
+            look.shift != Shift::Off
+        };
         for (index, cell) in self.board.cells().iter().enumerate() {
             let is_plain = cell.key.character().is_some();
             let is_lit = cell.key.name == SHIFT && is_shifted;
@@ -561,7 +567,7 @@ impl State {
                 colors.special
             };
             canvas.plate(cell.area, color, 6.0 * scale, None);
-            let is_sign = [SHIFT, "Backspace"].contains(&cell.key.name.as_str());
+            let is_sign = ["⇧", "⇪", "⌫"].contains(&cell.key.label.as_str());
             let size = if is_plain || is_sign { 22.0 } else { 16.0 };
             let text = if self.board.is_enabled(&cell.key) {
                 colors.text
@@ -771,7 +777,9 @@ impl App {
             // オフの間は、英単語の続きを出すために、画面キーボードの英字だと伝える
             let is_letter = |c: char| c.is_ascii_alphabetic();
             let is_word = !is_on && is_allowed && character(&key.name).is_some_and(is_letter);
-            let is_told = (needs_ime || is_word || is_on && !key.near.is_empty())
+            // 割り当ての種類によらず文節の長さを変えるために、画面キーボードのキーだと伝える
+            let is_resizing = key.name.starts_with("Shift+");
+            let is_told = (needs_ime || is_word || is_resizing || is_on && !key.near.is_empty())
                 && state.link.near(&key.name, key.near);
             send::press(if needs_ime && is_told {
                 STAND_IN

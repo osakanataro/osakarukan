@@ -40,7 +40,11 @@ internal class SoftPanel(
 
     /** 候補の帯はそのままにして、キーだけを合わせる。 */
     fun showKeys(screen: Screen) {
-        keyboard.look = keyboard.look.copy(isOn = screen.on, isComposing = screen.parts.isNotEmpty())
+        keyboard.look = keyboard.look.copy(
+            isOn = screen.on,
+            isComposing = screen.parts.isNotEmpty(),
+            isConverting = screen.parts.any { it.focused },
+        )
     }
 
     /** 横に長い画面では、候補もキーの真上にそろえる。 */

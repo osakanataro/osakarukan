@@ -118,7 +118,8 @@ impl Board {
     }
 
     /// 並びが変わっても、押している途中の指は見失わない。
-    pub fn set_look(&mut self, look: Look) {
+    pub fn set_look(&mut self, mut look: Look) {
+        look.is_resizing &= look.is_converting;
         if self.look != look {
             if self.look.page != look.page {
                 // 同じ場所が別のキーになるので、押している途中のキーは打たない
@@ -376,7 +377,9 @@ impl Board {
         let page = [LETTERS, SYMBOLS, MORE]
             .into_iter()
             .find(|page| *page == key.name);
-        if key.name == SHIFT {
+        if key.name == SHIFT && look.is_converting {
+            look.is_resizing = !look.is_resizing;
+        } else if key.name == SHIFT {
             // 1回で次の1文字だけ、続けて2回で押し続けた状態にする
             let is_double = self.shifted.is_some_and(|last| now - last < DOUBLE);
             look.shift = match look.shift {
@@ -575,6 +578,38 @@ mod tests {
         assert_eq!((hand.tap("Q"), hand.tap("W")), ("Q".into(), "W".into()));
         hand.tap("⇪");
         assert_eq!(hand.tap("q"), "q");
+    }
+
+    #[test]
+    fn clauses_can_be_resized_while_converting() {
+        let mut hand = Hand::new(true);
+        let look = |is_converting| Look {
+            is_on: true,
+            is_composing: is_converting,
+            is_converting,
+            ..Look::default()
+        };
+        hand.board.set_look(look(true));
+        assert_eq!(hand.tap("◀"), "Left");
+        assert_eq!(hand.tap("区切"), "");
+        for _ in 0..2 {
+            assert_eq!(hand.tap("短"), "Shift+Left");
+        }
+        assert_eq!(hand.tap("長"), "Shift+Right");
+        // 続けて打つ文字は、大文字にならない
+        assert_eq!(hand.tap("q"), "q");
+        hand.tap("区切");
+        assert_eq!(hand.tap("▶"), "Right");
+        // 確定すると、元のキーに戻る
+        hand.tap("区切");
+        let is_resizing = hand.board.look().is_resizing;
+        hand.board.set_look(Look {
+            is_resizing,
+            ..look(false)
+        });
+        assert_eq!(hand.tap("◀"), "Left");
+        hand.tap("⇧");
+        assert_eq!(hand.tap("Q"), "Q");
     }
 
     #[test]

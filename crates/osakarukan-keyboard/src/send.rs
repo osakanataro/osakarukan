@@ -12,7 +12,11 @@ pub fn press(name: &str) {
     let mut chars = name.chars();
     let inputs = match (chars.next(), chars.next()) {
         (Some(c), None) => character(c),
-        _ => special(name).map_or(Vec::new(), |key| stroke(key, false)),
+        _ => {
+            let plain = name.strip_prefix("Shift+");
+            let key = special(plain.unwrap_or(name));
+            key.map_or(Vec::new(), |key| stroke(key, plain.is_some()))
+        }
     };
     if !inputs.is_empty() && may_send() {
         unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };

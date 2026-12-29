@@ -110,6 +110,18 @@ class SoftKeyboardTest {
     }
 
     @Test
+    fun clausesCanBeResizedWhileConverting() {
+        val converting = SoftKeys.Look(isOn = true, isComposing = true, isConverting = true)
+        keyboard.look = converting
+        for (label in listOf("◀", "区切", "短", "短", "長", "q", "区切", "▶", "区切")) tap(label)
+        // 確定すると、元のキーに戻る
+        keyboard.look = keyboard.look.copy(isComposing = false, isConverting = false)
+        for (label in listOf("◀", "⇧", "Q")) tap(label)
+        val resized = listOf("Shift+Left", "Shift+Left", "Shift+Right")
+        assertEquals(listOf("Left") + resized + listOf("q", "Right", "Left", "Q"), typed)
+    }
+
+    @Test
     fun backspaceRepeatsWhileHeld() {
         val at = center("⌫")
         touch(MotionEvent.ACTION_DOWN, at)

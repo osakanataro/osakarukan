@@ -198,6 +198,29 @@ fn atok_resizes_with_arrows_and_commits_a_clause_with_down() {
     assert_eq!(k.shown(), "かく");
 }
 
+/// 画面キーボードでは、どの割り当てでも「短」「長」の表示どおりに働く。
+#[test]
+fn touched_keys_resize_clauses_in_every_style() {
+    for style in Style::ALL {
+        let mut k = Keyboard::new(style);
+        let touch = |k: &mut Keyboard, key: &str| {
+            let press = Press::parse(key).unwrap();
+            let response = k.input.touch(&mut k.engine, press, Near::new()).unwrap();
+            assert!(response.consumed && response.commit.is_empty());
+        };
+        k.press("'kanjiwokaku Space");
+        touch(&mut k, "Shift+Left");
+        assert_eq!(k.shown(), "[漢字]|を|書く", "{style:?}");
+        touch(&mut k, "Shift+Right");
+        assert_eq!(k.shown(), "[漢字を]|書く", "{style:?}");
+        // 1文字より短くはならない
+        for _ in 0..6 {
+            touch(&mut k, "Shift+Left");
+        }
+        assert_eq!(k.input.segments[0].reading, "か", "{style:?}");
+    }
+}
+
 #[test]
 fn google_commits_only_the_first_clause() {
     let mut k = Keyboard::new(Style::Google);

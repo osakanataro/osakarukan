@@ -39,6 +39,10 @@ internal object SoftKeys {
     /** 日本語入力のオンとオフ。 */
     const val MODE = "@mode"
 
+    /** 選んでいる文節を、短くするか長くする。 */
+    const val SHORTEN = "Shift+Left"
+    const val LENGTHEN = "Shift+Right"
+
     /** 日本語の「。」の長押しで選ぶもの。 */
     private val MARKS = listOf(SoftKey("!", "！"), SoftKey(",", "、"), SoftKey("?", "？"))
 
@@ -53,6 +57,10 @@ internal object SoftKeys {
         val isAllowed: Boolean = true,
         /** 未確定の文字がある。 */
         val isComposing: Boolean = false,
+        /** 変換して、文節を選んでいる。この間は、Shiftの場所を、文節の区切りを変えるキーにする。 */
+        val isConverting: Boolean = false,
+        /** 矢印のキーで、選んでいる文節の長さを変える。 */
+        val isResizing: Boolean = false,
         /** 未確定の文字がないときの、Enterの働き。 */
         val action: String = "改行",
     )
@@ -71,9 +79,15 @@ internal object SoftKeys {
         else -> listOf(
             letters("qwertyuiop", look).zip(characters("1234567890")) { key, digit -> key.copy(choices = listOf(digit)) },
             letters("asdfghjkl", look) + SoftKey("-", if (look.isOn) "ー" else "-"),
-            sides(SoftKey(SHIFT, if (look.shift == Shift.LOCKED) "⇪" else "⇧"), "zxcvbnm", look),
+            sides(SoftKey(SHIFT, shift(look)), "zxcvbnm", look),
         )
     } + listOf(bottom(look))
+
+    private fun shift(look: Look) = when {
+        look.isConverting -> "区切"
+        look.shift == Shift.LOCKED -> "⇪"
+        else -> "⇧"
+    }
 
     private fun characters(text: String) = text.map { SoftKey("$it", "$it") }
 
@@ -89,8 +103,8 @@ internal object SoftKeys {
         SoftKey(",", if (look.isOn) "、" else ","),
         SoftKey("Space", if (look.isOn && look.isComposing) "変換" else "空白", 2.5f),
         if (look.isOn) SoftKey(".", "。", choices = MARKS) else SoftKey(".", "."),
-        SoftKey("Left", "◀", 0.9f),
-        SoftKey("Right", "▶", 0.9f),
+        if (look.isResizing) SoftKey(SHORTEN, "短", 0.9f) else SoftKey("Left", "◀", 0.9f),
+        if (look.isResizing) SoftKey(LENGTHEN, "長", 0.9f) else SoftKey("Right", "▶", 0.9f),
         SoftKey("Enter", if (look.isComposing) "確定" else look.action, 1.5f),
     )
 }

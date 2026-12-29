@@ -8,6 +8,9 @@ pub const MORE: &str = "@more";
 pub const MODE: &str = "@mode";
 /// 次に来そうな語を選ぶ。後ろに、何番目かを付ける。
 pub const FOLLOW: &str = "@follow";
+/// 選んでいる文節を、短くするか長くする。
+const SHORTEN: &str = "Shift+Left";
+const LENGTHEN: &str = "Shift+Right";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoftKey {
@@ -74,6 +77,10 @@ pub struct Look {
     pub is_allowed: bool,
     /// 未確定の文字がある。
     pub is_composing: bool,
+    /// 変換して、文節を選んでいる。この間は、Shiftの場所を、文節の区切りを変えるキーにする。
+    pub is_converting: bool,
+    /// 矢印のキーで、選んでいる文節の長さを変える。
+    pub is_resizing: bool,
     /// 未確定の文字がないときの、Enterキーの表示。
     pub enter: &'static str,
 }
@@ -86,6 +93,8 @@ impl Default for Look {
             is_on: false,
             is_allowed: true,
             is_composing: false,
+            is_converting: false,
+            is_resizing: false,
             enter: "改行",
         }
     }
@@ -107,7 +116,9 @@ pub fn rows(look: &Look) -> Vec<Vec<SoftKey>> {
             let top = letters("qwertyuiop", look).into_iter();
             let mut middle = letters("asdfghjkl", look);
             middle.push(SoftKey::new("-", if look.is_on { "ー" } else { "-" }, 1.0));
-            let shift = if look.shift == Shift::Locked {
+            let shift = if look.is_converting {
+                "区切"
+            } else if look.shift == Shift::Locked {
                 "⇪"
             } else {
                 "⇧"
@@ -151,6 +162,11 @@ fn bottom(look: &Look) -> Vec<SoftKey> {
     // 日本語の「。」の長押しで選ぶもの
     let marks = [("!", "！"), (",", "、"), ("?", "？")];
     let marks = marks.map(|(name, label)| SoftKey::new(name, label, 1.0));
+    let (left, right) = if look.is_resizing {
+        ((SHORTEN, "短"), (LENGTHEN, "長"))
+    } else {
+        (("Left", "◀"), ("Right", "▶"))
+    };
     vec![
         if look.page == LETTERS {
             SoftKey::new(SYMBOLS, "123", 1.3)
@@ -169,8 +185,8 @@ fn bottom(look: &Look) -> Vec<SoftKey> {
         } else {
             period
         },
-        SoftKey::new("Left", "◀", 0.9),
-        SoftKey::new("Right", "▶", 0.9),
+        SoftKey::new(left.0, left.1, 0.9),
+        SoftKey::new(right.0, right.1, 0.9),
         SoftKey::new("Enter", either(look.is_composing, "確定", look.enter), 1.5),
     ]
 }

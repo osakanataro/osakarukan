@@ -466,6 +466,17 @@ impl Input {
 
     /// 画面キーボードのキーを処理する。`near`は、触れた場所の近くにあったほかのキー。
     pub fn touch(&mut self, engine: &mut Engine, press: Press, near: Near) -> Result<Response> {
+        if self.state == State::Converting && press.shift && !press.ctrl {
+            // キーに「短」「長」と書いてあるので、割り当ての種類によらず、文節の長さを変える
+            let command = match press.key {
+                Key::Left => Some(Command::Shorten),
+                Key::Right => Some(Command::Lengthen),
+                _ => None,
+            };
+            if let Some(command) = command {
+                return self.run(engine, command);
+            }
+        }
         let is_consumed = self.consumes_touch(engine, press);
         self.near = near;
         let response = self.handle(engine, press, is_consumed);

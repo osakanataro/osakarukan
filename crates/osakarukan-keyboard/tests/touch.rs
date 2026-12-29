@@ -14,10 +14,11 @@ use std::time::{Duration, Instant};
 
 use osakarukan_ipc::pipe::{Client, TEST_NAME};
 use osakarukan_ipc::{Field, Manage, Preferences, Reply, Request, STAND_IN};
-use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+use windows::Win32::UI::Controls::EM_GETSEL;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
@@ -301,7 +302,13 @@ fn types_by_touch() {
     let reply = press(&mut client, "q");
     assert!(reply.consumed && !reply.screen.on, "{reply:?}");
     assert_eq!(reply.screen.parts[0].text, "q");
-    assert!(!client.request(&Request::Discard, TIMEOUT).unwrap().screen.on);
+    assert!(
+        !client
+            .request(&Request::Discard, TIMEOUT)
+            .unwrap()
+            .screen
+            .on
+    );
     keyboard.tap(2, 0.7);
     keyboard.tap(0, 1.5);
     expect("qW");
@@ -351,10 +358,37 @@ fn types_by_touch() {
     let reply = press(&mut client, "Tab");
     assert!(reply.screen.selected.is_some(), "{reply:?}");
     assert!(!press(&mut client, "1").commit.is_empty());
+    let clause = |reply: &Reply| {
+        let part = reply.screen.parts.iter().find(|part| part.focused);
+        part.map(|part| part.text.clone()).unwrap_or_default()
+    };
+    let mut before = String::new();
     for key in ["k", "i", "k", "a", "i", "Space", "Space"] {
-        press(&mut client, key);
+        before = clause(&press(&mut client, key));
     }
     shoot(main, "keyboard-candidates.bmp");
+    // 変換した後は、Shiftの場所のキーで、矢印のキーを文節の長さを変えるキーにできる
+    let selected = || {
+        let (mut from, mut to) = (0u32, 0u32);
+        let (first, last) = (WPARAM(&raw mut from as usize), LPARAM(&raw mut to as isize));
+        unsafe { SendMessageW(field, EM_GETSEL, Some(first), Some(last)) };
+        to - from
+    };
+    keyboard.tap(2, 0.7);
+    shoot(main, "keyboard-resizing.bmp");
+    assert_eq!(selected(), 0);
+    keyboard.tap(3, 7.4);
+    // アプリには、Shiftと左矢印が届く
+    wait("短くするキーが届かない", || {
+        (selected() == 1).then_some(())
+    });
+    let reply = press(&mut client, "Shift+Left");
+    assert_ne!(clause(&reply), before);
+    keyboard.tap(3, 8.2);
+    wait("長くするキーが届かない", || {
+        (selected() == 0).then_some(())
+    });
+    keyboard.tap(2, 0.7);
     // 確定した直後は、よく続けて使う語を選べる
     press(&mut client, "Enter");
     for word in ["arigatou", "gozaimasu"]
