@@ -484,6 +484,75 @@ pub(crate) fn lessons(segments: &[Segment]) -> Vec<Clause> {
         .collect()
 }
 
+/// 利用者が区切り直した所から、学習する語を取り出す。`before`は区切り直す前の文節。
+///
+/// 区切りが変わった範囲を、1つの語として覚える。「残花台」を「残|課題」に直したら「残課題」。
+/// 「課題」だけを覚えると、「過大」が正しい文でも優先されてしまう。
+/// `after`の初めの`done`個だけに収まる範囲は、学習を済ませている。
+pub(crate) fn resized_lessons(before: &[Segment], after: &[Segment], done: usize) -> Vec<Clause> {
+    let ends = |segments: &[Segment]| -> Vec<usize> {
+        let mut at = 0;
+        let lengths = segments.iter().map(|s| s.reading.len());
+        lengths
+            .map(|length| {
+                at += length;
+                at
+            })
+            .collect()
+    };
+    let (old_ends, new_ends) = (ends(before), ends(after));
+    let mut lessons = Vec::new();
+    let (mut old_from, mut new_from) = (0, 0);
+    for (new, end) in new_ends.iter().enumerate() {
+        // 前と後の区切りがそろう所までを、1つの範囲とする
+        let Ok(old) = old_ends.binary_search(end) else {
+            continue;
+        };
+        let (was, now) = (&before[old_from..=old], &after[new_from..=new]);
+        (old_from, new_from) = (old + 1, new + 1);
+        let is_same = was.len() == 1 && now.len() == 1 || surface_of(was) == surface_of(now);
+        if is_same || new < done {
+            continue;
+        }
+        // 英数字や記号、打ち間違いを補った語は、読みと結び付かない
+        let is_word = |s: &Segment| {
+            let is_letters = s.source == Source::Kana && !s.chosen;
+            let lesson = s.lesson();
+            !is_letters && !symbol::is_symbol_for_word(&lesson.reading, &lesson.surface)
+        };
+        if now.iter().all(is_word) {
+            lessons.push(joined(now).lesson());
+        }
+    }
+    lessons
+}
+
+pub(crate) fn surface_of(segments: &[Segment]) -> String {
+    segments.iter().map(|s| s.surface.as_str()).collect()
+}
+
+/// 続いている文節を、1つの文節にする。助詞などは、終わりの文節から分かる。
+fn joined(segments: &[Segment]) -> Segment {
+    let reading: String = segments.iter().map(|s| s.reading.as_str()).collect();
+    let surface = surface_of(segments);
+    let stem = segments.last().and_then(|last| {
+        let stem = last.stem.as_ref()?;
+        let before = &reading[..reading.len() - last.reading.len()];
+        let shown = &surface[..surface.len() - last.surface.len()];
+        Some(Clause::new(
+            before.to_string() + &stem.reading,
+            shown.to_string() + &stem.surface,
+        ))
+    });
+    Segment {
+        reading,
+        surface,
+        source: Source::Llm,
+        chosen: true,
+        stem,
+    }
+}
+
 /// 学習した候補`surface`の、学習データでの形。助詞などを除いた形も含めて返す。
 pub(crate) fn learned_forms(segment: &Segment, surface: &str) -> Vec<Clause> {
     let mut forms = vec![Clause::new(segment.reading.as_str(), surface)];
@@ -756,6 +825,41 @@ mod tests {
             Some(&f.dictionary),
         );
         assert_eq!(lessons(&segments), [Clause::new("かんじ", "幹事")]);
+    }
+
+    #[test]
+    fn resized_ranges_are_learned_as_one_word() {
+        let plain = |reading: &str, surface: &str| Segment {
+            source: Source::Llm,
+            ..Segment::plain(reading, surface.to_string(), false)
+        };
+        // 助詞は除く。区切りの変わらない前後の文節は、表記が変わっても覚えない
+        let mut last = plain("かだいを", "課題を");
+        last.stem = Some(Clause::new("かだい", "課題"));
+        let before = [
+            plain("この", "この"),
+            plain("ざんかだいを", "残花台を"),
+            plain("とく", "解く"),
+        ];
+        let mut after = vec![
+            plain("この", "この"),
+            plain("ざん", "残"),
+            last,
+            plain("とく", "説く"),
+        ];
+        let lesson = [Clause::new("ざんかだい", "残課題")];
+        assert_eq!(resized_lessons(&before, &after, 0), lesson);
+        // 途中までの確定では、区切りのそろった所だけを、1回だけ覚える
+        assert_eq!(resized_lessons(&before, &after[..3], 2), lesson);
+        assert!(resized_lessons(&before, &after[..2], 0).is_empty());
+        assert!(resized_lessons(&before, &after, 3).is_empty());
+        // 表記が同じなら覚えない
+        assert!(resized_lessons(&after, &after, 0).is_empty());
+        let same = [plain("ざん", "残"), plain("かだい", "花台")];
+        assert!(resized_lessons(&[plain("ざんかだい", "残花台")], &same, 0).is_empty());
+        // 英数字にした所は、読みと結び付かない
+        after[1] = Segment::plain("ざん", "zan".into(), false);
+        assert!(resized_lessons(&before, &after, 0).is_empty());
     }
 
     #[test]

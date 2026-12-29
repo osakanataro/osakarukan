@@ -32,6 +32,11 @@ impl Llm for Table {
             "をかく" => &["を書く"],
             "かく" => &["書く", "描く"],
             "かいぎし" => &["会議室"],
+            "ざんかだい" => &["残花台"],
+            "かんじをざんかだい" => &["漢字を残花台"],
+            "ざんかだいを" => &["残花台を"],
+            "ざん" => &["残", "斬"],
+            "かだい" => &["課題", "過大"],
             other => &[other],
         };
         let found = found.iter().take(count).map(|s| s.to_string() + marks);
@@ -219,6 +224,74 @@ fn touched_keys_resize_clauses_in_every_style() {
         }
         assert_eq!(k.input.segments[0].reading, "か", "{style:?}");
     }
+}
+
+#[test]
+fn resized_clauses_are_learned_when_committed() {
+    let resize = "Shift+Left Shift+Left Shift+Left";
+    let word = |disabled| [("ざんかだい".to_string(), "残課題".to_string(), disabled)];
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'zankadai Space");
+    assert_eq!(k.shown(), "[残花台]");
+    // 取り消してから確定したら、覚えない
+    k.press(resize);
+    k.press("Escape Space Enter");
+    assert!(k.learned().is_empty());
+
+    k.press("'zankadai Space");
+    k.press(resize);
+    assert_eq!(k.shown(), "[残]|課題");
+    assert_eq!(k.press("Enter"), "残課題");
+    assert_eq!(k.learned(), word(false));
+    // 次からは、文の中でも先に出る
+    k.press("'zankadai Space");
+    assert_eq!(k.shown(), "[残課題]");
+    k.press("Enter 'zankadaiwo Space");
+    assert_eq!(k.shown(), "[残課題を]");
+    // 覚えた語は、ほかの語と同じように無効にできる
+    k.press("Ctrl+Delete");
+    assert_eq!(k.shown(), "[残花台を]");
+    assert_eq!(k.learned(), word(true));
+}
+
+#[test]
+fn a_resized_clause_with_another_candidate_is_learned_as_a_whole() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'zankadai Space Shift+Left Shift+Left Shift+Left Space Enter");
+    let mut learned = k.learned();
+    learned.sort();
+    let word = |reading: &str, surface: &str| (reading.into(), surface.into(), false);
+    assert_eq!(learned, [word("ざん", "斬"), word("ざんかだい", "斬課題")]);
+    // 直前の確定を取り消すと、両方とも無効になる
+    k.press("Ctrl+Shift+Backspace");
+    assert!(k.learned().iter().all(|word| word.2));
+}
+
+#[test]
+fn a_resized_clause_is_learned_even_if_committed_in_parts() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanjiwozankadai Space Right Shift+Left Shift+Left Shift+Left");
+    assert_eq!(k.shown(), "漢字を|[残]|課題");
+    // 選んでいる文節まで確定する
+    assert_eq!(k.press("Ctrl+Down"), "漢字を残");
+    assert!(k.learned().is_empty());
+    assert_eq!(k.press("Enter"), "課題");
+    assert_eq!(k.learned(), [("ざんかだい".into(), "残課題".into(), false)]);
+}
+
+#[test]
+fn moving_a_boundary_without_changing_the_text_is_not_learned() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.press("'kanjiwokaku Space Shift+Left Enter");
+    assert!(k.learned().is_empty());
+}
+
+#[test]
+fn private_resizing_is_not_learned() {
+    let mut k = Keyboard::new(Style::MsIme);
+    k.input.set_private(true);
+    k.press("'zankadai Space Shift+Left Shift+Left Shift+Left Enter");
+    assert!(k.learned().is_empty());
 }
 
 #[test]

@@ -250,6 +250,25 @@ impl Engine {
         self.learn(&sentence::lessons(segments), private)
     }
 
+    /// 確定した文節を学習する。`before`は区切り直す前の文節で、区切り直していなければ空。
+    ///
+    /// `after`の初めの`done`個は、先に確定して学習を済ませたもの。
+    pub(crate) fn commit_resized(
+        &mut self,
+        before: &[Segment],
+        after: &[Segment],
+        done: usize,
+        private: bool,
+    ) -> Result<Option<u64>> {
+        let mut lessons = sentence::lessons(&after[done..]);
+        for lesson in sentence::resized_lessons(before, after, done) {
+            if !lessons.contains(&lesson) {
+                lessons.push(lesson);
+            }
+        }
+        self.learn(&lessons, private)
+    }
+
     /// 確定した予測を学習する。学習したら、その確定の番号を返す。
     pub fn commit_prediction(
         &mut self,

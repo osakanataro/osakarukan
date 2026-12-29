@@ -16,7 +16,7 @@ use crate::keymap::{Command, Key, Keymap, Press, State, Style};
 use crate::learning::Clause;
 use crate::predict::{self, Prediction};
 use crate::revision::Drafts;
-use crate::sentence::Segment;
+use crate::sentence::{Segment, surface_of};
 use crate::touch::{self, Near};
 use crate::{Candidate, MAX_READING, Source};
 
@@ -159,6 +159,10 @@ pub struct Input {
     /// `predictions`の先頭が、読み全体の変換のときの文節。
     whole: Option<(usize, Vec<Segment>)>,
     segments: Vec<Segment>,
+    /// 区切り直す前の文節。区切り直していなければ空。
+    unresized: Vec<Segment>,
+    /// 区切り直した後に、先に確定した文節。
+    resized: Vec<Segment>,
     current: usize,
     candidates: Vec<Candidate>,
     /// `candidates`のうち、押し間違いを直したものの範囲。
@@ -203,6 +207,8 @@ impl Input {
             prepared: None,
             whole: None,
             segments: Vec::new(),
+            unresized: Vec::new(),
+            resized: Vec::new(),
             current: 0,
             candidates: Vec::new(),
             corrected: 0..0,
@@ -680,6 +686,8 @@ impl Input {
             }
             Cancel => {
                 self.segments.clear();
+                self.unresized.clear();
+                self.resized.clear();
                 self.focus(0);
                 self.cursor = self.letters.len();
                 self.state = State::Typing;
@@ -713,7 +721,11 @@ impl Input {
                 } else {
                     length + 1
                 };
+                let before = self.unresized.is_empty().then(|| self.segments.clone());
                 engine.resize(&mut self.segments, self.current, length, &self.context)?;
+                if let Some(before) = before {
+                    self.unresized = before;
+                }
                 self.focus(self.current);
             }
 
@@ -988,6 +1000,8 @@ impl Input {
         self.prepared = None;
         self.whole = None;
         self.segments.clear();
+        self.unresized.clear();
+        self.resized.clear();
         self.candidates.clear();
         self.corrected = 0..0;
         self.opened = None;
@@ -1048,7 +1062,7 @@ impl Input {
                 )]
             }
             State::Converting => {
-                self.just_learned = engine.commit(&self.segments, self.is_private())?;
+                self.just_learned = self.commit_segments(engine, &self.segments)?;
                 self.segments.clone()
             }
         };
@@ -1059,6 +1073,13 @@ impl Input {
         Ok(text)
     }
 
+    /// 変換した文節を学習する。区切り直した所は、先に確定した文節と合わせて考える。
+    fn commit_segments(&self, engine: &mut Engine, segments: &[Segment]) -> Result<Option<u64>> {
+        let resized = [&self.resized, segments].concat();
+        let done = self.resized.len();
+        engine.commit_resized(&self.unresized, &resized, done, self.is_private())
+    }
+
     /// 先頭から`count`個の文節を確定し、残りは変換したままにする。
     fn commit_clauses(&mut self, engine: &mut Engine, count: usize) -> Result<String> {
         if count >= self.segments.len() {
@@ -1066,7 +1087,10 @@ impl Input {
         }
         self.record_slips(engine)?;
         let done: Vec<Segment> = self.segments.drain(..count).collect();
-        self.just_learned = engine.commit(&done, self.is_private())?;
+        self.just_learned = self.commit_segments(engine, &done)?;
+        if !self.unresized.is_empty() {
+            self.resized.extend_from_slice(&done);
+        }
         let text: String = done.iter().map(|s| s.surface.as_str()).collect();
         self.letters.drain(..length_of(&done));
         self.context.push_str(&text);
@@ -1460,10 +1484,6 @@ fn normalize(mut press: Press) -> Press {
         key => key,
     };
     press
-}
-
-fn surface_of(segments: &[Segment]) -> String {
-    segments.iter().map(|s| s.surface.as_str()).collect()
 }
 
 /// 文節の読みの長さの合計。
