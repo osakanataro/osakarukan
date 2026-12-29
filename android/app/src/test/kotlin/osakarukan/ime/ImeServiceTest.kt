@@ -48,6 +48,34 @@ class ImeServiceTest {
         assertTrue(insets.touchableRegion.isEmpty)
     }
 
+    /** 画面が回転すると、キーボードが作り直され、同じ欄の新しい表示として知らされる。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun candidatesRemainWhenTheScreenTurns() {
+        val field = open()
+        val info = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+        fun turn(): SoftPanel {
+            val panel = field.service.onCreateInputView() as SoftPanel
+            field.service.onStartInput(info, true)
+            field.service.onStartInputView(info, false)
+            settle()
+            return panel
+        }
+        fun SoftPanel.keys() = List(keyboard.childCount) { "${(keyboard.getChildAt(it) as TextView).text}" }
+        field.type("kyou")
+        val turned = turn()
+        assertEquals("今日", "${turned.candidates().first().text}")
+        assertTrue("${turned.keys()}", turned.keys().containsAll(listOf("変換", "確定")))
+        field.press("Space")
+        val before = turned.candidates().map { "${it.text}" }
+        val again = turn()
+        assertEquals(before, again.candidates().map { "${it.text}" })
+        assertTrue("${again.keys()}", "区切" in again.keys())
+        field.press("Enter")
+        assertEquals("今日", "${field.editor.text}")
+        assertTrue("変換" !in turn().keys())
+    }
+
     /** 画面キーボードの帯に見えている候補。 */
     private fun View.candidates(): List<TextView> {
         val bar = (this as ViewGroup).getChildAt(0) as ViewGroup

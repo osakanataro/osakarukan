@@ -1,5 +1,6 @@
 package osakarukan.ime
 
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.inputmethodservice.InputMethodService
 import android.os.Build
@@ -217,12 +218,21 @@ class ImeService : InputMethodService() {
             isAllowed = isAllowed,
             action = action?.toString() ?: "改行",
         )
-        // 続きを打つときは、作り直された帯にも候補を出す
+        showAgain()
+    }
+
+    /** 画面が回転すると、キーボードも帯も作り直される。 */
+    override fun onConfigurationChanged(new: Configuration) {
+        super.onConfigurationChanged(new)
+        if (!onEvaluateInputViewShown()) showAgain()
+    }
+
+    /** 打っている途中で作り直されたキーボードや帯に、候補とキーの表示を戻す。 */
+    private fun showAgain() {
         val screen = composer.screen
-        if (restarting && composer.isComposing && screen != null) {
-            show(screen)
-            Host.afterKey(if (isWaiting) ::suggest else null)
-        }
+        if (!composer.isComposing || screen == null) return
+        show(screen)
+        Host.afterKey(if (isWaiting) ::suggest else null)
     }
 
     override fun onKeyUp(code: Int, event: KeyEvent): Boolean =
