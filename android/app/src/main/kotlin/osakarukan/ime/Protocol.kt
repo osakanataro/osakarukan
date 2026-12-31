@@ -49,6 +49,8 @@ internal data class Preferences(
     val marks: Boolean = false,
     /** 確定した後に、次に来そうな語を出す。 */
     val following: Boolean = false,
+    /** 画面キーボードの「A」で打つ間も、英単語の候補を出す。 */
+    val english: Boolean = true,
 )
 
 /** 追加した変換モデルの名前と、使っているもの。同梱のモデルなら`null`。 */
@@ -196,6 +198,7 @@ internal object Protocol {
             .put("correction", preferences.correction)
             .put("marks", preferences.marks)
             .put("following", preferences.following)
+            .put("english", preferences.english)
         return manage("Set", values)
     }
 
@@ -280,6 +283,7 @@ internal object Protocol {
             correction = values.getBoolean("correction"),
             marks = values.getBoolean("marks"),
             following = values.getBoolean("following"),
+            english = values.getBoolean("english"),
         )
     }
 }

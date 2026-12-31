@@ -143,6 +143,17 @@ class ComposerTest {
         assertEquals(true, screen?.on)
     }
 
+    /** 「A」での英単語の候補をオフにすると、英字はすぐにアプリに入る。ほかの予測は出る。 */
+    @Test
+    fun wordsTouchedWhileOffCanBeLeftToTheApp() {
+        manage(Protocol.set(Preferences("ms-ime", learning = true, prediction = true, english = false)))
+        assertTrue(composer.press("Zenkaku"))
+        "tomo".forEach { assertFalse(composer.press("$it", emptyList())) }
+        assertEquals("", composing)
+        assertTrue(composer.press("Zenkaku"))
+        assertEquals("Tomorrow", suggestions("Tomo").first())
+    }
+
     @Test
     fun cursorMovesInsideTheReading() {
         connection.commitText("前", 1)

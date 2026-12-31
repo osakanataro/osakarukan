@@ -620,6 +620,7 @@ fn types_into_an_application_without_registration() {
             correction: false,
             keyboard: false,
             following: false,
+            english: true,
             marks: false,
         };
         let request = Manage::Set(preferences);
@@ -1114,6 +1115,7 @@ fn offers_the_next_word(app: &App, before: &str) -> String {
             correction: false,
             keyboard,
             following: true,
+            english: true,
             marks: false,
         };
         let mut client = Client::connect().unwrap();

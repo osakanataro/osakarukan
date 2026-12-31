@@ -427,7 +427,7 @@ impl Input {
     /// 画面キーボードのキーを処理するか。オフの間も、英単語の続きを出すために英字を受け取る。
     pub fn consumes_touch(&self, engine: &Engine, press: Press) -> bool {
         let is_letter = matches!(press.key, Key::Char(c) if c.is_ascii_alphabetic());
-        let is_word = is_letter && !press.ctrl && engine.predicts_english();
+        let is_word = is_letter && !press.ctrl && engine.predicts_english_by_touch();
         self.state == State::Off && is_word || self.consumes(engine, press)
     }
 

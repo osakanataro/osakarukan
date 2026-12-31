@@ -864,6 +864,7 @@ dependencies = [
  "osakarukan-host",
  "osakarukan-ipc",
  "tempfile",
+ "windows",
 ]
 
 [[package]]

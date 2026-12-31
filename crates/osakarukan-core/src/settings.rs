@@ -14,6 +14,8 @@ pub struct Settings {
     pub style: Style,
     pub learning: bool,
     pub prediction: bool,
+    /// 画面キーボードの「A」で打つ間も、英単語の候補を出す。
+    pub english: bool,
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。
     pub correction: bool,
     /// タッチしたときに画面キーボードを出す。Windows版だけで使う。
@@ -30,6 +32,7 @@ impl Default for Settings {
             style: Style::default(),
             learning: true,
             prediction: true,
+            english: true,
             correction: false,
             keyboard: false,
             marks: false,
@@ -64,6 +67,8 @@ impl Settings {
             style: find("style").and_then(Style::from_name).unwrap_or_default(),
             learning: find("learning") == Some("on"),
             prediction: find("prediction") != Some("off"),
+            // 前の版の設定にはない。そのときは、前の版と同じように出す
+            english: find("english") != Some("off"),
             correction: find("correction") == Some("on"),
             keyboard: find("keyboard") == Some("on"),
             marks: find("marks") == Some("on"),
@@ -74,10 +79,11 @@ impl Settings {
     pub fn save(&self, path: &Path) -> Result<()> {
         let switch = |on| if on { "on" } else { "off" };
         let text = format!(
-            "style={}\nlearning={}\nprediction={}\ncorrection={}\nkeyboard={}\nmarks={}\nfollowing={}\n",
+            "style={}\nlearning={}\nprediction={}\nenglish={}\ncorrection={}\nkeyboard={}\nmarks={}\nfollowing={}\n",
             self.style.name(),
             switch(self.learning),
             switch(self.prediction),
+            switch(self.english),
             switch(self.correction),
             switch(self.keyboard),
             switch(self.marks),
@@ -101,6 +107,7 @@ mod tests {
                 style,
                 learning: false,
                 prediction: false,
+                english: false,
                 correction: true,
                 keyboard: true,
                 marks: true,
@@ -117,6 +124,7 @@ mod tests {
             assert!(!Settings::parse(text).learning);
         }
         let settings = Settings::parse("style=unknown\nlearning=on\n");
+        assert!(settings.english);
         assert_eq!(settings, Settings::default());
     }
 }

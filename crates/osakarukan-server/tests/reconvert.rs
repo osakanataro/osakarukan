@@ -93,6 +93,7 @@ fn readings_are_found_for_selected_text() {
             correction: false,
             keyboard: false,
             following: false,
+            english: true,
             marks: false,
         };
         let mut settings = Client::connect().unwrap();
@@ -158,6 +159,7 @@ fn follows_the_application_being_typed_into(mut on: Client) {
         correction: false,
         keyboard: true,
         following: false,
+        english: true,
         marks: false,
     };
     let mut settings = Client::connect().unwrap();

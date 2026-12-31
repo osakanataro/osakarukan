@@ -56,6 +56,7 @@ pub struct Engine {
     /// 英字を打つ間の予測に使う英単語。なければ、その予測を出さない。
     pub english: Option<Dictionary>,
     prediction: bool,
+    english_by_touch: bool,
     correction: bool,
     following: bool,
     slips: Slips,
@@ -80,6 +81,7 @@ impl Engine {
             user: None,
             english: None,
             prediction: true,
+            english_by_touch: true,
             correction: false,
             following: false,
             slips: Slips::default(),
@@ -173,6 +175,11 @@ impl Engine {
 
     pub fn set_prediction_enabled(&mut self, enabled: bool) {
         self.prediction = enabled;
+    }
+
+    /// 画面キーボードの「A」で打つ間も、英単語の続きを出すか。初期状態でオン。
+    pub fn set_english_by_touch_enabled(&mut self, enabled: bool) {
+        self.english_by_touch = enabled;
     }
 
     pub(crate) fn is_correction_enabled(&self) -> bool {
@@ -421,6 +428,11 @@ impl Engine {
     /// 英字を打つ間に、続きの候補を出すか。
     pub(crate) fn predicts_english(&self) -> bool {
         self.prediction && self.english.is_some()
+    }
+
+    /// 日本語入力をオフにしたまま、画面キーボードで英字を打つ間に、続きの候補を出すか。
+    pub(crate) fn predicts_english_by_touch(&self) -> bool {
+        self.english_by_touch && self.predicts_english()
     }
 
     /// 英字で打っている途中の語の続き。

@@ -1658,3 +1658,24 @@ fn preparing_rests_while_the_cpu_is_too_busy() {
     }
     assert_eq!(count.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn words_touched_while_off_can_be_left_to_the_app() {
+    let mut k = english_keyboard();
+    k.engine.set_english_by_touch_enabled(false);
+    k.press("Zenkaku");
+    for c in "tomo".chars() {
+        let press = Press::new(Key::Char(c));
+        assert!(!k.input.consumes_touch(&k.engine, press), "{c}");
+        let near = Near::new();
+        assert!(!k.input.touch(&mut k.engine, press, near).unwrap().consumed);
+    }
+    assert_eq!(k.shown(), "");
+    // 日本語入力がオンの間の英単語は、今までどおり出る
+    k.press("Zenkaku");
+    for c in "Tom".chars() {
+        let press = Press::new(Key::Char(c));
+        k.input.touch(&mut k.engine, press, Near::new()).unwrap();
+    }
+    assert_eq!(offered(&k), ["Tomorrow", "Tomato"]);
+}

@@ -149,12 +149,19 @@ pub struct Page<T> {
     pub items: Vec<T>,
 }
 
+fn on() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preferences {
     /// `ms-ime`、`atok`、`google`のどれか。
     pub style: String,
     pub learning: bool,
     pub prediction: bool,
+    /// 画面キーボードの「A」で打つ間も、英単語の候補を出す。前の版の設定画面は送らない。
+    #[serde(default = "on")]
+    pub english: bool,
     /// 物理キーボードでも、隣のキーの打ち間違いを補う。前の版の設定画面は送らない。
     #[serde(default)]
     pub correction: bool,

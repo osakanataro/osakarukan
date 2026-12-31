@@ -72,6 +72,7 @@ const MODEL: u16 = 113;
 const ADD_MODEL: u16 = 114;
 const REMOVE_MODEL: u16 = 115;
 const GET_MODEL: u16 = 116;
+const ENGLISH: u16 = 117;
 
 /// 追加できる、大きいモデルのファイル。
 const SMALL: PCWSTR = w!(
@@ -374,7 +375,12 @@ impl Window {
             SS_NOPREFIX | SS_RIGHT,
             (375, 54, 220, 20),
         )?;
-        check(PREDICTION, "予測変換を使う", (30, 84, 540, 24))?;
+        check(PREDICTION, "予測変換を使う", (30, 84, 200, 24))?;
+        check(
+            ENGLISH,
+            "画面キーボードの「A」でも、英単語の候補を出す",
+            (240, 84, 355, 24),
+        )?;
         check(CORRECTION, "隣のキーの打ち間違いを補う", (30, 112, 540, 24))?;
         label(
             0,
@@ -741,7 +747,8 @@ impl Window {
         // 変更できなかったときは、画面を前の状態に戻す
         let status = self.status.borrow().clone();
         for id in [
-            STYLE, PREDICTION, CORRECTION, LEARNING, MARKS, KEYBOARD, FOLLOWING, MODEL, ADD_MODEL,
+            STYLE, PREDICTION, ENGLISH, CORRECTION, LEARNING, MARKS, KEYBOARD, FOLLOWING, MODEL,
+            ADD_MODEL,
         ] {
             let _ = unsafe { EnableWindow(self.control(id), status.is_some()) };
         }
@@ -775,6 +782,7 @@ impl Window {
             send(self.control(STYLE), CB_SETCURSEL, style.unwrap_or(0), 0);
             for (id, on) in [
                 (PREDICTION, preferences.prediction),
+                (ENGLISH, preferences.english),
                 (CORRECTION, preferences.correction),
                 (LEARNING, preferences.learning),
                 (KEYBOARD, preferences.keyboard),
@@ -794,6 +802,7 @@ impl Window {
             style: STYLES[style.min(STYLES.len() - 1)].0.to_string(),
             learning: is_on(LEARNING),
             prediction: is_on(PREDICTION),
+            english: is_on(ENGLISH),
             correction: is_on(CORRECTION),
             keyboard: is_on(KEYBOARD),
             marks: is_on(MARKS),
@@ -1050,9 +1059,10 @@ impl Window {
     fn command(&self, id: u16, code: u32) {
         match (id, code) {
             (STYLE, CBN_SELCHANGE)
-            | (PREDICTION | CORRECTION | LEARNING | KEYBOARD | MARKS | FOLLOWING, BN_CLICKED) => {
-                self.set()
-            }
+            | (
+                PREDICTION | ENGLISH | CORRECTION | LEARNING | KEYBOARD | MARKS | FOLLOWING,
+                BN_CLICKED,
+            ) => self.set(),
             (SEARCH, EN_CHANGE) => {
                 self.say("");
                 self.load_learned();

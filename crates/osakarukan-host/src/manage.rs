@@ -120,6 +120,7 @@ impl Store {
 
     fn apply(&self, engine: &mut Engine) {
         engine.set_prediction_enabled(self.settings.prediction);
+        engine.set_english_by_touch_enabled(self.settings.english);
         engine.set_correction_enabled(self.settings.correction);
         engine.set_following_enabled(self.settings.following);
         if let Some(learning) = &mut engine.learning {
@@ -202,6 +203,7 @@ impl Store {
                         .context("不明なキー割り当てです")?,
                     learning: preferences.learning,
                     prediction: preferences.prediction,
+                    english: preferences.english,
                     correction: preferences.correction,
                     keyboard: preferences.keyboard,
                     marks: preferences.marks,
@@ -322,6 +324,7 @@ impl Store {
                 style: self.settings.style.name().to_string(),
                 learning: self.settings.learning,
                 prediction: self.settings.prediction,
+                english: self.settings.english,
                 correction: self.settings.correction,
                 keyboard: self.settings.keyboard,
                 marks: self.settings.marks,

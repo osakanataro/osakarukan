@@ -392,6 +392,7 @@ fn settings_can_be_changed_from_the_window() {
     assert_eq!(screen.send(102, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(103, BM_GETCHECK, 0), 1);
     assert_eq!(screen.send(105, BM_GETCHECK, 0), 0);
+    assert_eq!(screen.send(117, BM_GETCHECK, 0), 1);
     let version = concat!("バージョン ", env!("CARGO_PKG_VERSION"));
     assert!(screen.read(112).starts_with(version));
     screen.save("general.bmp");
@@ -402,8 +403,10 @@ fn settings_can_be_changed_from_the_window() {
     screen.click(107);
     assert_eq!(screen.send(111, BM_GETCHECK, 0), 1);
     screen.click(111);
+    screen.click(117);
     let now = status(&mut client).preferences;
     assert!(!now.prediction && !now.learning && now.correction && now.marks && !now.following);
+    assert!(!now.english);
     // 画面キーボードは、オンにすると動き出し、オフにすると終わる
     assert_eq!(screen.send(106, BM_GETCHECK, 0), 0);
     let class = std::env::var(TEST_NAME).unwrap();
@@ -428,7 +431,7 @@ fn settings_can_be_changed_from_the_window() {
     let saved = std::fs::read_to_string(data.path().join("settings.txt")).unwrap();
     assert_eq!(
         saved,
-        "style=atok\nlearning=on\nprediction=on\ncorrection=on\nkeyboard=off\nmarks=on\nfollowing=off\n"
+        "style=atok\nlearning=on\nprediction=on\nenglish=off\ncorrection=on\nkeyboard=off\nmarks=on\nfollowing=off\n"
     );
 
     // 調整ファイル：読み込み、使えないファイル、外す

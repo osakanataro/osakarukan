@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use osakarukan_core::engine::Engine;
 use osakarukan_core::input::Input;
 use osakarukan_host::{Done, Store, answer, screen};
-use osakarukan_ipc::pipe::{For, Listener, is_trusted, raise_priority};
+use osakarukan_ipc::pipe::{For, Listener, end_now, is_trusted, raise_priority};
 use osakarukan_ipc::{Answer, Field, Glance, Manage, Reply, Request, read, write};
 
 use crate::watch::{Hints, Touched, Watchers, start_keyboard};
@@ -22,6 +23,12 @@ const AHEAD_AFTER: Duration = Duration::from_millis(100);
 const LIMIT: Duration = Duration::from_secs(1);
 /// 候補に加える変換を待つ上限。この後のキーも待たせるので、短くする。
 const SUGGEST_LIMIT: Duration = Duration::from_millis(700);
+/// 変換を行うスレッドが動いているかを確かめる間隔。
+const CHECK_EVERY: Duration = Duration::from_secs(1);
+/// 続けてこの回数だけ動いていなければ、固まったとみなす。
+///
+/// 1回の処理は、重いときでも数秒で済む。打っている文字を失わせるので、長めに待つ。
+const HUNG: u32 = 30;
 
 struct Options {
     model: PathBuf,
@@ -177,6 +184,23 @@ fn limit_following(engine: &mut Engine, store: &Store) {
     engine.set_following_enabled(store.keyboard() && store.following());
 }
 
+/// `beat`が増えなくなったら、`end`を1回呼ぶ。
+///
+/// 時刻ではなく回数で数えるので、PCがスリープしていた間は、固まったとみなさない。
+fn watch_over(beat: Arc<AtomicU64>, every: Duration, end: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || {
+        let mut last = beat.load(Ordering::Relaxed);
+        let mut still = 0;
+        while still < HUNG {
+            std::thread::sleep(every);
+            let now = beat.load(Ordering::Relaxed);
+            still = if now == last { still + 1 } else { 0 };
+            last = now;
+        }
+        end();
+    });
+}
+
 /// すべてのアプリの依頼を、1つのエンジンで順に処理する。
 fn convert(
     engine: &mut Engine,
@@ -195,7 +219,12 @@ fn convert(
     if store.keyboard() {
         start_keyboard();
     }
+    // 固まったまま残ると、DLLが新しい変換プロセスを始められない
+    let beat = Arc::new(AtomicU64::new(0));
+    watch_over(beat.clone(), CHECK_EVERY, end_now);
     loop {
+        // することがなくても、`SAVE_AFTER`ごとにここへ戻る
+        beat.fetch_add(1, Ordering::Relaxed);
         let wait = if due.is_some() {
             Duration::ZERO
         } else if ahead.is_some() {
@@ -316,5 +345,24 @@ fn convert(
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_stopped_thread_is_ended() {
+        let every = Duration::from_millis(10);
+        let beat = Arc::new(AtomicU64::new(0));
+        let (ended, end) = channel();
+        watch_over(beat.clone(), every, move || ended.send(()).unwrap());
+        // 確かめる間隔より遅くても、動いていれば終えない
+        for _ in 0..12 {
+            beat.fetch_add(1, Ordering::Relaxed);
+            assert!(end.recv_timeout(every * 5).is_err());
+        }
+        assert!(end.recv_timeout(Duration::from_secs(30)).is_ok());
     }
 }

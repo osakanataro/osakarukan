@@ -35,6 +35,7 @@ class SettingsActivity : Activity() {
     private lateinit var styles: RadioGroup
     private lateinit var learning: Switch
     private lateinit var prediction: Switch
+    private lateinit var english: Switch
     private lateinit var following: Switch
     private lateinit var correction: Switch
     private lateinit var marks: Switch
@@ -100,6 +101,8 @@ class SettingsActivity : Activity() {
             })
         }
         prediction = add(Switch(this).apply { text = "予測変換を使う" })
+        english = add(Switch(this).apply { text = "画面キーボードの「A」でも、英単語の候補を出す" })
+        note("打つたびに絞り込む検索が動かないときは、オフにしてください。英字がすぐに入ります。「予測変換を使う」がオフの間は、候補を出しません。")
         correction = add(Switch(this).apply { text = "物理キーボードで、隣のキーの打ち間違いを補う" })
         note("1文字だけ隣のキーを打ったとみて、正しい語も候補に加えます。画面キーボードでは、いつも補います。")
         learning = add(Switch(this).apply { text = "学習を使う" })
@@ -153,6 +156,7 @@ class SettingsActivity : Activity() {
         styles.setOnCheckedChangeListener { _, _ -> change() }
         val changed = CompoundButton.OnCheckedChangeListener { _, _ -> change() }
         prediction.setOnCheckedChangeListener(changed)
+        english.setOnCheckedChangeListener(changed)
         correction.setOnCheckedChangeListener(changed)
         learning.setOnCheckedChangeListener(changed)
         marks.setOnCheckedChangeListener(changed)
@@ -189,7 +193,7 @@ class SettingsActivity : Activity() {
 
     private fun enable(isEnabled: Boolean) {
         val controls = List(styles.childCount, styles::getChildAt) +
-            listOf(prediction, correction, learning, marks, following, clear, export, tune, addModel)
+            listOf(prediction, english, correction, learning, marks, following, clear, export, tune, addModel)
         controls.forEach { it.isEnabled = isEnabled }
         if (!isEnabled) listOf(untune, useModel, removeModel).forEach { it.isEnabled = false }
     }
@@ -198,6 +202,7 @@ class SettingsActivity : Activity() {
         isShowing = true
         styles.check(STYLES.indexOfFirst { it.first == preferences.style } + 1)
         prediction.isChecked = preferences.prediction
+        english.isChecked = preferences.english
         correction.isChecked = preferences.correction
         learning.isChecked = preferences.learning
         marks.isChecked = preferences.marks
@@ -241,6 +246,7 @@ class SettingsActivity : Activity() {
             correction.isChecked,
             marks.isChecked,
             following.isChecked,
+            english.isChecked,
         )
         Host.manage(Protocol.set(preferences), ::show)
     }

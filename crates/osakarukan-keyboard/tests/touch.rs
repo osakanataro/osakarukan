@@ -460,6 +460,7 @@ fn types_by_touch() {
         correction: false,
         keyboard: false,
         following: false,
+        english: true,
         marks: false,
     };
     let answer = client.manage(Manage::Set(preferences), TIMEOUT);

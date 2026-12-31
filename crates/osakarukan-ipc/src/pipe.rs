@@ -44,7 +44,8 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, CreateEventW, GetCurrentProcess, GetCurrentProcessId,
-    GetCurrentThread, OpenProcessToken, OpenThreadToken, SetPriorityClass, WaitForSingleObject,
+    GetCurrentThread, OpenProcessToken, OpenThreadToken, SetPriorityClass, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -119,6 +120,13 @@ fn current_user() -> Result<String> {
 pub fn raise_priority() {
     // できなくても、入力はできる
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) };
+}
+
+/// このプロセスを、後片付けをせずに今すぐ終える。
+///
+/// 普通に終えると、固まったスレッドの後片付けを待って、終われないことがある。
+pub fn end_now() {
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 1) };
 }
 
 /// このプロセスから変換プロセスを始めてよいか。
