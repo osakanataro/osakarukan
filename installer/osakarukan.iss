@@ -25,6 +25,7 @@ WizardStyle=modern
 OutputDir={#Out}
 UninstallDisplayName=osakarukan
 UninstallDisplayIcon={app}\osakarukan-settings.exe
+SetupIconFile={#SourcePath}..\icons\app.ico
 #ifdef Inspect
 PrivilegesRequired=lowest
 Uninstallable=no

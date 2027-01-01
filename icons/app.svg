@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="18 18 72 72">
+  <!-- アプリのアイコン。32ピクセル以上 -->
+  <rect x="18" y="18" width="72" height="72" rx="14.4" fill="#1F5FA8"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M37 38.5H59"/>
+    <path d="M47.5 29V57.5Q47.5 64 42.5 64Q36.5 64 36.5 58.5Q36.5 52.5 46 49Q55 45.8 62 46.5Q71 47.6 71 55Q71 63.5 58.5 64"/>
+    <path d="M65 31.5L72 37.5"/>
+  </g>
+  <rect x="35" y="73" width="38" height="5.5" rx="1.5" fill="#FFC04D"/>
+</svg>

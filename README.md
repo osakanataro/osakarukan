@@ -28,6 +28,7 @@
 - `third_party/english-words`：英単語の一覧の出所と条件文
 - `third_party/karukan-engine`：karukanから取り込んだ部品（変更点は`PROVENANCE.md`）
 - `installer`：Windows用のインストーラー
+- `icons`：アイコンの原画（SVG）と、Windows用のICO。原画を変えたら`icons\build.ps1`で作り直し、Android用の`icon_letter.xml`も直す
 - `manual`：利用者向けの説明書
 - `reference`：ほかの実装で報告された問題との照合の記録
 - `tools`：変換モデルと辞書を用意するスクリプト

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="18 18 72 72">
+  <!-- タスクバーの入力の切り替え用。Microsoftの指針に合わせ、白い箱に黒い文字を置き、1ピクセルの枠を付ける -->
+  <clipPath id="box"><rect x="18" y="18" width="72" height="72" rx="6"/></clipPath>
+  <rect x="18" y="18" width="72" height="72" rx="6" fill="#FFFFFF" stroke="#000000" stroke-opacity="0.5" stroke-width="2" vector-effect="non-scaling-stroke" clip-path="url(#box)"/>
+  <g fill="none" stroke="#000000" stroke-width="7.6" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -1.5)">
+    <path d="M32 36.5H57"/>
+    <path d="M44 26V58Q44 65 38.5 65Q31.5 65 31.5 58.5Q31.5 51.5 43 47.5Q54 44 62 45Q74 46.5 74 55Q74 65 59 65.5"/>
+    <path d="M66 28L75 35.5"/>
+  </g>
+  <rect x="27" y="72" width="54" height="9" fill="#000000"/>
+</svg>

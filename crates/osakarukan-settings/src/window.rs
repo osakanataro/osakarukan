@@ -186,7 +186,8 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(procedure),
             hInstance: instance,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(None, IDI_APPLICATION)?,
+            // `build.rs`が埋め込んだもの
+            hIcon: LoadIconW(Some(instance), PCWSTR(1 as _))?,
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
             lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()

@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- キーと、入力位置を示す線 -->
+<!-- 「お」と、変換中の下線。図柄は`icons/app.svg`と同じで、直すときは両方を直す -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:pathData="M36,34h36a6,6 0 0 1 6,6v28a6,6 0 0 1 -6,6h-36a6,6 0 0 1 -6,-6v-28a6,6 0 0 1 6,-6z"
-        android:strokeWidth="4"
-        android:strokeColor="#FFFFFF" />
+        android:pathData="M37,38.5H59 M47.5,29V57.5Q47.5,64 42.5,64Q36.5,64 36.5,58.5Q36.5,52.5 46,49Q55,45.8 62,46.5Q71,47.6 71,55Q71,63.5 58.5,64 M65,31.5L72,37.5"
+        android:strokeWidth="6.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M42,43h4v22h-4z M52,61h16v4h-16z" />
+        android:fillColor="#FFC04D"
+        android:pathData="M36.5,73h35a1.5,1.5 0 0 1 1.5,1.5v2.5a1.5,1.5 0 0 1 -1.5,1.5h-35a1.5,1.5 0 0 1 -1.5,-1.5v-2.5a1.5,1.5 0 0 1 1.5,-1.5z" />
 </vector>

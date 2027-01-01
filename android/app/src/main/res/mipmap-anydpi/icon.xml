@@ -2,4 +2,6 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/icon" />
     <foreground android:drawable="@drawable/icon_letter" />
+    <!-- テーマアイコン。Androidが形だけを使い、色を付ける -->
+    <monochrome android:drawable="@drawable/icon_letter" />
 </adaptive-icon>
