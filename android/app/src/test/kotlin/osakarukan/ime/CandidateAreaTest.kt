@@ -133,6 +133,22 @@ class CandidateAreaTest {
         assertEquals(listOf(150, 90), area.getChildAt(0).let { listOf(it.paddingLeft, it.paddingRight) })
     }
 
+    /** タスクバーや、画面の下のボタンに重ならない。 */
+    @Test
+    fun candidatesAvoidTheButtonsAtTheBottom() {
+        val bottom = Insets.of(0, 0, 0, 100)
+        val insets = WindowInsets.Builder().setInsets(WindowInsets.Type.navigationBars(), bottom).build()
+        area.dispatchApplyWindowInsets(insets)
+        val bar = show(screen(0), null)
+        assertEquals(1700, bar.bottom)
+        assertEquals(bar.top, area.contentTop)
+        // 下に置くとボタンに重なるときは、文字の上に置く
+        val list = show(screen(0), info(0f)).height()
+        val y = 1800f - 200 - 32 - list
+        assertTrue("${area.touchable}", show(screen(0), info(y)).bottom <= 200 + y)
+        assertTrue(show(screen(0), info(y - 101)).let { it.top > y && it.bottom <= 1700 })
+    }
+
     @Test
     fun clearedListLeavesNothingToTouch() {
         show(screen(0), info(0f))

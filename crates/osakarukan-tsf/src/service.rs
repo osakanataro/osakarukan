@@ -11,7 +11,8 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::TextServices::{
     CLSID_TF_CategoryMgr, GUID_COMPARTMENT_EMPTYCONTEXT, GUID_COMPARTMENT_KEYBOARD_DISABLED,
     GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, IEnumTfDisplayAttributeInfo, ITfCategoryMgr,
-    ITfCompartmentMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
+    ITfCompartment, ITfCompartmentEventSink, ITfCompartmentEventSink_Impl, ITfCompartmentMgr,
+    ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
     ITfDisplayAttributeInfo, ITfDisplayAttributeProvider, ITfDisplayAttributeProvider_Impl,
     ITfDocumentMgr, ITfEditRecord, ITfKeyEventSink, ITfKeyEventSink_Impl, ITfKeystrokeMgr,
     ITfSource, ITfTextEditSink, ITfTextEditSink_Impl, ITfTextInputProcessor,
@@ -61,6 +62,7 @@ struct Active {
     ITfDisplayAttributeProvider,
     ITfThreadMgrEventSink,
     ITfTextEditSink,
+    ITfCompartmentEventSink,
     Agile = false
 )]
 pub struct TextService(Local<State>);
@@ -103,6 +105,10 @@ pub struct State {
     again: Late,
     /// 日本語入力がオンか。変換プロセスの状態の写し。
     on: Cell<bool>,
+    /// 外から切り替えられたが、変換プロセスにまだ伝わっていない状態。次のキーで伝える。
+    wanted: Cell<Option<bool>>,
+    /// 日本語入力のオン/オフが、外から切り替えられた知らせの登録。
+    switch: RefCell<Option<(ITfSource, u32)>>,
     /// 返事がなく、文字を残して入力を終えたときのキー。アプリに渡すと、`Enter`なら
     /// 書きかけのまま送信されうるので、IMEで止める。
     stopped: Cell<Option<Stopped>>,
@@ -125,6 +131,8 @@ impl TextService {
             late: Late::default(),
             again: Late::default(),
             on: Cell::new(false),
+            wanted: Cell::default(),
+            switch: RefCell::default(),
             stopped: Cell::default(),
             last: RefCell::default(),
             watched: RefCell::default(),
@@ -185,6 +193,9 @@ impl State {
             return Ok(true.into());
         }
         self.stopped.take();
+        if let Some(on) = self.wanted.take() {
+            self.tell_switch(on);
+        }
         // オフの間の普通の文字は、変換プロセスに尋ねるまでもなくアプリに渡す
         // 画面キーボードが出ていれば、英単語の続きを出すことがある
         let is_plain = !self.on.get() && name.chars().count() == 1;
@@ -234,6 +245,7 @@ impl State {
     ///
     /// 残す文字があったときは、押したキーをアプリに渡さないように、`true`を返す。
     fn lost(&self, key: WPARAM) -> bool {
+        self.wanted.take();
         let had_text = self.end_composition();
         if had_text {
             self.stop(key, false);
@@ -266,13 +278,35 @@ impl State {
     }
 
     fn tell_state(&self, active: &Active, on: bool) -> Result<()> {
-        let compartments: ITfCompartmentMgr = active.manager.cast()?;
-        unsafe {
-            compartments
-                .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)?
-                .SetValue(active.client, &edit::number(on.into()))
+        unsafe { switch_of(active)?.SetValue(active.client, &edit::number(on.into())) }
+    }
+
+    /// アプリやWindowsが、日本語入力のオン/オフを切り替えた。自分で伝えたときにも呼ばれる。
+    ///
+    /// この中では値を書き換えられない。変換プロセスに伝わらなければ、次のキーで合わせる。
+    fn switched(&self, on: bool) {
+        if self.on.replace(on) == on {
+            return;
+        }
+        // 打ちかけの文字は、見えているまま残す
+        if self.end_composition() {
+            self.ask(&Request::Discard);
+        }
+        if !self.tell_switch(on) {
+            self.wanted.set(Some(on));
         }
     }
+
+    fn tell_switch(&self, on: bool) -> bool {
+        let key = if on { "ImeOn" } else { "ImeOff" };
+        self.ask(&Request::Press(key.into())).is_some()
+    }
+}
+
+/// 日本語入力のオン/オフを置く場所。Windowsとアプリも読み書きする。
+fn switch_of(active: &Active) -> Result<ITfCompartment> {
+    let compartments: ITfCompartmentMgr = active.manager.cast()?;
+    unsafe { compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) }
 }
 
 /// osakarukanの画面キーボードが出ているか。
@@ -532,6 +566,15 @@ impl TextService_Impl {
         }
         // 前に使っていたIMEの状態が残っていると、オフなのにオンと表示される
         let _ = self.tell_state(&active, false);
+        // 受け取れなくても、キーでの切り替えは使える
+        let sink: ITfCompartmentEventSink = self.to_interface();
+        let switch = switch_of(&active)
+            .and_then(|switch| switch.cast::<ITfSource>())
+            .and_then(|source| {
+                let cookie = unsafe { source.AdviseSink(&ITfCompartmentEventSink::IID, &sink)? };
+                Ok((source, cookie))
+            });
+        *self.switch.borrow_mut() = switch.ok();
         *self.active.borrow_mut() = Some(active);
         // 最初の打鍵で待たせないように、先に始めておく
         self.connection.borrow_mut().connect();
@@ -543,6 +586,11 @@ impl TextService_Impl {
         self.again.stop();
         self.unwatch();
         self.window.close();
+        let switch = self.switch.borrow_mut().take();
+        if let Some((source, cookie)) = switch {
+            let _ = unsafe { source.UnadviseSink(cookie) };
+        }
+        self.wanted.take();
         self.on.set(false);
         *self.connection.borrow_mut() = Connection::default();
         let Some(active) = self.active.borrow_mut().take() else {
@@ -671,6 +719,18 @@ impl ITfTextEditSink_Impl for TextService_Impl {
             if edit::is_after(context, cookie, &last) == Some(false) {
                 self.last.take();
                 self.ask(&Request::Discard);
+            }
+            Ok(())
+        })
+    }
+}
+
+impl ITfCompartmentEventSink_Impl for TextService_Impl {
+    fn OnChange(&self, id: *const GUID) -> Result<()> {
+        guard(|| {
+            if unsafe { id.as_ref() } == Some(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE) {
+                let value = unsafe { switch_of(&self.active()?)?.GetValue()? };
+                self.switched(edit::number_of(&value) != 0);
             }
             Ok(())
         })

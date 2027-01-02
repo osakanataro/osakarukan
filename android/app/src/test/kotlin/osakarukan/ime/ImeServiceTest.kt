@@ -78,7 +78,7 @@ class ImeServiceTest {
 
     /** 画面キーボードの帯に見えている候補。 */
     private fun View.candidates(): List<TextView> {
-        val bar = (this as ViewGroup).getChildAt(0) as ViewGroup
+        val bar = if (this is SoftPanel) bar else (this as ViewGroup).getChildAt(0) as ViewGroup
         val row = bar.getChildAt(0) as ViewGroup
         return List(row.childCount) { row.getChildAt(it) as TextView }.filter { it.isClickable }
     }

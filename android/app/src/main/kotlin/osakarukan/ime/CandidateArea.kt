@@ -28,7 +28,7 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
     private var isFloating = false
     private val origin = IntArray(2)
 
-    /** 画面の端の、ボタンやカメラの穴に重なる幅。左右だけを使う。 */
+    /** 画面の端の、ボタンやタスクバー、カメラの穴に重なる幅。 */
     private var edges = Rect()
 
     /** 画面全体を使える。`false`なら、下端の帯だけを出す。 */
@@ -89,6 +89,9 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         requestLayout()
     }
 
+    /** 候補を置ける下端。帯だけのときは、この場所がもうボタンの上にある。 */
+    private fun floor(height: Int) = if (isFull) (height - edges.bottom).coerceAtLeast(0) else height
+
     private fun bounds(view: View) = Rect(view.left, view.top, view.right, view.bottom)
 
     override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
@@ -124,7 +127,7 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         if (isFloating) {
             bar.layout(0, 0, 0, 0)
         } else {
-            bar.layout(0, height - bar.measuredHeight, width, height)
+            bar.layout(0, floor(height) - bar.measuredHeight, width, floor(height))
         }
     }
 
@@ -136,7 +139,7 @@ internal class CandidateArea(context: Context, choose: (Int) -> Unit) : ViewGrou
         val inside = width - edges.left - edges.right
         for (columns in 1..MAX_COLUMNS) {
             val size = list.size(columns)
-            val place = place(line, size.x, size.y, inside, height, style.pixels(GAP)) ?: continue
+            val place = place(line, size.x, size.y, inside, floor(height), style.pixels(GAP)) ?: continue
             place.offset(edges.left, 0)
             list.layout(place, columns)
             return true

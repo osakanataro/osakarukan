@@ -129,6 +129,8 @@ struct Letter {
     near: Vec<Near>,
     /// 「。」を打った文字の、「。」としての`shown`。数字に挟まれている間は「.」になる。
     period: Option<String>,
+    /// 大文字で始めた英単語の文字。
+    in_word: bool,
 }
 
 pub struct Input {
@@ -136,7 +138,7 @@ pub struct Input {
     keymap: Keymap,
     state: State,
     mode: Mode,
-    /// 大文字で始めた英単語を入力している。確定するまで続く。
+    /// 大文字で始めた英単語を入力している。確定するか、その文字をすべて消すまで続く。
     word: bool,
     /// 利用者が、記録しない入力に切り替えている。
     private: bool,
@@ -394,6 +396,23 @@ impl Input {
             reading += &rest;
         }
         (!reading.is_empty()).then_some(reading)
+    }
+
+    /// 読みの途中に触れてカーソルを移したとき。`position`は、見えている文字の中での位置。
+    pub fn place(&mut self, engine: &mut Engine, position: usize) -> Result<()> {
+        if self.state != State::Typing {
+            return Ok(());
+        }
+        self.settle();
+        let mut passed = 0;
+        // 半角の「ガ」のように2文字で見えるものは、分けない
+        let before = self.letters.iter().take_while(|letter| {
+            let is_before = passed < position;
+            passed += letter.shown.chars().count();
+            is_before
+        });
+        self.cursor = before.count();
+        self.refresh_predictions(engine)
     }
 
     /// アプリが入力をやめさせたときに、未確定の文字を確定せずに捨てる。
@@ -664,6 +683,7 @@ impl Input {
                     self.cursor -= 1;
                     self.remove(self.cursor);
                 }
+                self.leave_word();
                 self.resume();
                 self.after_edit(engine)?;
             }
@@ -671,6 +691,7 @@ impl Input {
                 self.keep_draft();
                 self.settle();
                 self.remove(self.cursor);
+                self.leave_word();
                 self.resume();
                 self.after_edit(engine)?;
             }
@@ -758,6 +779,11 @@ impl Input {
         Ok(Response::commit(commit))
     }
 
+    /// 打ち間違えた大文字などを消して、英単語の文字がなくなったら、かなの入力に戻す。
+    fn leave_word(&mut self) {
+        self.word &= self.letters.iter().any(|letter| letter.in_word);
+    }
+
     fn set_mode(&mut self, mode: Mode) {
         self.settle();
         self.mode = mode;
@@ -790,6 +816,7 @@ impl Input {
                 shown,
                 typed: std::mem::take(&mut typed),
                 near: std::mem::take(&mut near),
+                in_word: self.word,
             };
             self.letters.insert(self.cursor, letter);
             self.cursor += 1;
@@ -1266,6 +1293,7 @@ impl Input {
                 typed: c.to_string(),
                 near: Vec::new(),
                 period: None,
+                in_word: false,
             })
             .collect();
         self.cursor = self.letters.len();

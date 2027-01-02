@@ -97,6 +97,9 @@ internal object Protocol {
     /** 次に来そうな語の[index]番目を確定する。 */
     fun follow(index: Int): String = JSONObject().put("Follow", index).toString()
 
+    /** 未確定の文字の中の、[position]文字目の後ろにカーソルを移す。 */
+    fun place(position: Int): String = JSONObject().put("Place", position).toString()
+
     fun press(key: String): String = JSONObject().put("Press", key).toString()
 
     /** 画面キーボードのキー。 */

@@ -41,7 +41,9 @@ class SoftKeyboardTest {
     private fun center(label: String) = key(label).let { (it.left + it.right) / 2f to (it.top + it.bottom) / 2f }
 
     /** 指の動き。[points]は、触れている指すべての位置。[first]は、最初の指の番号。 */
-    private fun touch(action: Int, vararg points: Pair<Float, Float>, index: Int = 0, first: Int = 0) {
+    private fun touch(
+        action: Int, vararg points: Pair<Float, Float>, index: Int = 0, first: Int = 0, on: View = keyboard,
+    ) {
         val now = SystemClock.uptimeMillis()
         val ids = Array(points.size) { MotionEvent.PointerProperties().apply { id = first + it } }
         val places = Array(points.size) {
@@ -49,7 +51,7 @@ class SoftKeyboardTest {
         }
         val full = action or (index shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
         val event = MotionEvent.obtain(now, now, full, points.size, ids, places, 0, 0, 1f, 1f, 0, 0, 0, 0)
-        keyboard.dispatchTouchEvent(event)
+        on.dispatchTouchEvent(event)
         event.recycle()
     }
 
@@ -296,8 +298,29 @@ class SoftKeyboardTest {
             panel.layout(0, 0, screen, panel.measuredHeight)
             assertEquals(minOf(screen, SoftKeyboard.MAX_WIDTH), panel.keyboard.width)
             assertEquals((screen - panel.keyboard.width) / 2, panel.keyboard.left)
-            assertEquals(panel.keyboard.left, panel.getChildAt(0).paddingLeft)
+            assertEquals(panel.keyboard.left, panel.bar.paddingLeft)
         }
+    }
+
+    /** キーボードの左右の空きを持ったままでも、キーを打てる。 */
+    @Test
+    fun keysWorkWhileAHandRestsBesideThem() {
+        val context = RuntimeEnvironment.getApplication()
+        val panel = SoftPanel(context, {}, { name, _ -> typed += name })
+        val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        panel.measure(View.MeasureSpec.makeMeasureSpec(1824, View.MeasureSpec.EXACTLY), free)
+        panel.layout(0, 0, 1824, panel.measuredHeight)
+        keyboard = panel.keyboard
+        val (x, y) = center("g")
+        val key = keyboard.left + x to keyboard.top + y
+        val hand = 50f to key.second
+        touch(MotionEvent.ACTION_DOWN, hand, on = panel)
+        repeat(2) {
+            touch(MotionEvent.ACTION_POINTER_DOWN, hand, key, index = 1, on = panel)
+            touch(MotionEvent.ACTION_POINTER_UP, hand, key, index = 1, on = panel)
+        }
+        touch(MotionEvent.ACTION_UP, hand, on = panel)
+        assertEquals(listOf("g", "g"), typed)
     }
 
     /** 横向きでは、戻るボタンやカメラの穴が左右に来ることがある。 */
@@ -313,7 +336,7 @@ class SoftKeyboardTest {
         val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
         panel.measure(View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY), free)
         panel.layout(0, 0, WIDTH, panel.measuredHeight)
-        for (view in listOf(panel.getChildAt(0), panel.keyboard)) {
+        for (view in listOf(panel.bar, panel.keyboard)) {
             assertEquals(listOf(40, WIDTH - 90), listOf(view.left, view.right))
         }
     }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.os.Build
 import android.view.Gravity
+import android.view.View
 import android.view.WindowInsets
 import android.widget.LinearLayout
 
@@ -32,7 +33,17 @@ internal class SoftPanel(
     press: (String, List<Near>) -> Unit,
 ) : LinearLayout(context) {
     private val style = CandidateStyle(context)
-    private val bar = CandidateBar(context, style, choose)
+    val bar = CandidateBar(context, style, choose)
+
+    /**
+     * キーのない所に触れた指を受ける。一番下に敷く。
+     *
+     * 誰も受けないと、その指を離すまで、後から触れた指もキーに届かない。
+     */
+    private val rest = View(context).apply {
+        isClickable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
     val keyboard = SoftKeyboard(context, style, press)
 
     init {
@@ -40,6 +51,7 @@ internal class SoftPanel(
         // 一番上の段の長押しで選ぶ文字を、帯の上に重ねて出せるようにする
         clipChildren = false
         setBackgroundColor(style.keyboardColor)
+        addView(rest, LayoutParams(0, 0))
         addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         val whole = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
         addView(keyboard, whole.apply { gravity = Gravity.CENTER_HORIZONTAL })
@@ -71,6 +83,11 @@ internal class SoftPanel(
         val side = (rest / 2).coerceAtLeast(0)
         if (bar.paddingLeft != side) bar.setPadding(side, 0, side, 0)
         super.onMeasure(widthSpec, heightSpec)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        rest.layout(0, 0, right - left, bottom - top)
     }
 
     /**

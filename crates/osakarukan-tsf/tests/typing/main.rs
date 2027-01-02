@@ -282,6 +282,47 @@ impl App {
     }
 }
 
+/// アプリやWindowsが、日本語入力のオンとオフを切り替えたときは、それに従う。
+fn follows_the_switch(app: &App, before: &str) {
+    let switch = |on: bool| {
+        let compartments: ITfCompartmentMgr = app.manager.cast().unwrap();
+        unsafe {
+            let switch = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+            switch
+                .unwrap()
+                .SetValue(app.client, &number(on.into()))
+                .unwrap();
+        }
+        pump();
+        assert_eq!(app.is_open(), on);
+    };
+    switch(false);
+    assert!(!app.key(b'A'.into()));
+    switch(true);
+    app.type_keys("kak");
+    assert_eq!(app.text(), format!("{before}かk"));
+    // 打ちかけの文字は、見えているまま確定する
+    switch(false);
+    let (text, marks) = app.read();
+    assert_eq!(text, format!("{before}かk"));
+    assert!(marks.iter().all(|mark| *mark == GUID::zeroed()));
+    assert!(candidate_window().is_none());
+    assert!(!app.key(b'A'.into()));
+    assert!(!app.is_open());
+    // 前の入力の続きにはならない
+    switch(true);
+    app.type_keys("a");
+    assert_eq!(app.text(), format!("{before}かkあ"));
+    assert!(app.key(ESCAPE));
+    // キーで切り替えても、食い違わない
+    assert!(app.key(ZENKAKU) && !app.is_open());
+    assert!(app.key(ZENKAKU) && app.is_open());
+    let end = app.text().encode_utf16().count() as i32;
+    app.choose(before.encode_utf16().count() as i32, end);
+    clear(app);
+    assert_eq!(app.text(), before);
+}
+
 fn document(manager: &ITfThreadMgr, client: u32) -> (ITfDocumentMgr, ITfContext) {
     unsafe {
         let document = manager.CreateDocumentMgr().unwrap();
@@ -570,6 +611,8 @@ fn types_into_an_application_without_registration() {
     assert_eq!(app.text(), format!("{before}う"));
     assert!(app.key(ESCAPE));
     assert_eq!(app.text(), before);
+
+    follows_the_switch(&app, &before);
 
     // 半角の英字では、単語の間だけ下線を付け、続きを候補に出す
     assert!(app.key(EISU));

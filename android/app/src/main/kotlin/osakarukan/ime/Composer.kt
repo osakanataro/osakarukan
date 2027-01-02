@@ -32,6 +32,9 @@ internal class Composer(
     /** 未確定の範囲がないと知らされた。遅れて届いた前の知らせか、アプリが未確定の印を外したかのどちらか。 */
     private var isInDoubt = false
 
+    /** 利用者が未確定の文字の中に触れて、カーソルを移したときの、未確定の範囲の先頭。なければ負。 */
+    private var touchedFrom = -1
+
     /** 最後に確定した文字。カーソルがその直後にあるかを調べる。 */
     private var last = ""
 
@@ -43,6 +46,7 @@ internal class Composer(
     fun press(key: String, near: List<Near>? = null): Boolean {
         val connection = connection() ?: return false
         if (isInDoubt) recover(connection)
+        if (touchedFrom >= 0 && (key.length == 1 || key in EDITS)) place(connection)
         var reply = send(if (near == null) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
         if (reply.again == Again.Ask) {
             reply = reconvert(connection) ?: return false
@@ -63,6 +67,7 @@ internal class Composer(
     fun reset() {
         isComposing = false
         isInDoubt = false
+        touchedFrom = -1
         tellsRange = false
         last = ""
         discard()
@@ -107,8 +112,26 @@ internal class Composer(
         if (composingStart >= 0) tellsRange = true
         isInDoubt = isComposing && composingStart < 0
         val isOutside = composingStart >= 0 && (start < composingStart || end > composingEnd)
+        // 末尾で打っている間に末尾が知らされるのは、前のキーについての遅れた通知
+        val isOwn = start - composingStart == caret || (caret == written.length && start == composingEnd)
+        touchedFrom = if (isComposing && !isOutside && start == end && !isOwn) composingStart else -1
         if (isOutside) finish()
         if (!isComposing && last.isNotEmpty() && hasMoved(start, end)) reset()
+    }
+
+    /** 触れて移したカーソルの位置を、変換エンジンに伝える。通知は遅れるので、今の位置を調べ直す。 */
+    private fun place(connection: InputConnection) {
+        val from = touchedFrom
+        touchedFrom = -1
+        if (screen?.isTyping != true) return
+        val field = connection.getExtractedText(ExtractedTextRequest(), 0) ?: return
+        val text = field.text ?: return
+        val start = from - field.startOffset
+        val position = field.selectionEnd - start
+        if (field.selectionStart != field.selectionEnd || start < 0 || start + written.length > text.length) return
+        if (position == caret || position !in 0..written.length) return
+        if (!text.substring(start, start + written.length).equals(written, ignoreCase = true)) return
+        send(Protocol.place(written.codePointCount(0, position)))
     }
 
     /** カーソルが、最後に確定した文字の直後ではない。調べられないアプリでは`false`。 */
@@ -159,6 +182,7 @@ internal class Composer(
 
     /** アプリに入れられなければ`false`。 */
     private fun apply(connection: InputConnection, reply: Reply): Boolean {
+        touchedFrom = -1
         connection.beginBatchEdit()
         try {
             val replace = reply.again as? Again.Replace
@@ -239,6 +263,9 @@ internal class Composer(
         /** 再変換のために調べる、カーソルの前の文字数。 */
         const val BEFORE = 100
         const val MAX_SELECTED = 256
+
+        /** 文字のほかに、カーソルの位置で働きが変わるキー。 */
+        val EDITS = setOf("Backspace", "Delete", "Left", "Right")
 
         /** 未確定の間だけの飾り。確定すると消える。 */
         const val COMPOSING = Spanned.SPAN_COMPOSING

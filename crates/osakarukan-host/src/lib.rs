@@ -54,6 +54,9 @@ pub fn answer(engine: &mut Engine, input: &mut Input, request: &Request, marks: 
                 reply.commit = response.commit;
             }
         }
+        Request::Place(position) => {
+            reply.consumed = input.place(engine, *position).is_ok();
+        }
         Request::Discard => input.discard(),
         Request::Private(private) => input.set_private(*private),
         Request::Reconvert { selected, before } => {

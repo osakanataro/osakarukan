@@ -414,6 +414,45 @@ fn uppercase_starts_an_english_word() {
     assert_eq!(k.press("Enter 'ka Enter"), "あRustか");
 }
 
+/// 打ち間違えた大文字を消したら、かなの入力に戻る。
+#[test]
+fn erasing_a_mistaken_uppercase_letter_returns_to_kana() {
+    let mut k = Keyboard::new(Style::MsIme);
+    assert_eq!(k.press("'kaK Backspace 'ki Enter"), "かき");
+    assert_eq!(k.press("'kaKi Backspace Backspace 'ki Enter"), "かき");
+    // 子音の後で打ち間違えても、続きとつながる
+    assert_eq!(k.press("'kakK Backspace 'i Enter"), "かき");
+    k.press("'kaK Left");
+    assert_eq!(k.press("Delete 'ki Enter"), "かき");
+    // 英単語の文字が残っている間は、英字のまま
+    assert_eq!(k.press("'kaRus Backspace 'st Enter"), "かRust");
+    assert_eq!(k.press("'Rust Home Delete 'B Enter"), "Bust");
+}
+
+/// 読みの途中に触れると、そこで文字を入れたり消したりできる。
+#[test]
+fn the_cursor_can_be_placed_in_the_reading() {
+    let mut k = Keyboard::new(Style::MsIme);
+    let place = |k: &mut Keyboard, at| k.input.place(&mut k.engine, at).unwrap();
+    k.press("'aiueo");
+    place(&mut k, 2);
+    k.press("'ka");
+    assert_eq!(k.shown(), "あいかうえお");
+    place(&mut k, 1);
+    k.press("Backspace");
+    assert_eq!(k.shown(), "いかうえお");
+    place(&mut k, 99);
+    k.press("'n");
+    // 打ちかけの「n」は、離れるときに「ん」になる
+    place(&mut k, 0);
+    assert_eq!(k.press("'a Enter"), "あいかうえおん");
+    // 変換の途中では、何も変えない
+    k.press("'kanji Space");
+    let shown = k.shown();
+    place(&mut k, 0);
+    assert_eq!(k.shown(), shown);
+}
+
 /// 英単語の辞書がある状態。
 fn english_keyboard() -> Keyboard {
     let mut k = Keyboard::new(Style::MsIme);

@@ -274,6 +274,42 @@ class ComposerTest {
         assertEquals("う前あい", text)
     }
 
+    /** 打っている読みの途中に触れると、そこで直せる。 */
+    @Test
+    fun theReadingCanBeEditedWhereItIsTouched() {
+        fun touch(at: Int) {
+            connection.setSelection(1 + at, 1 + at)
+            composer.selectionChanged(1 + at, 1 + at, 1, 1 + composing.length)
+        }
+        connection.commitText("前", 1)
+        type("aiueo")
+        touch(2)
+        type("ka")
+        assertEquals("前あいかうえお", text)
+        assertEquals(4, editor.selectionStart)
+        assertEquals("あいかうえお", composing)
+        touch(1)
+        assertTrue(composer.press("Backspace"))
+        assertEquals("いかうえお", composing)
+        // 末尾に戻して続ける
+        touch(5)
+        type("a")
+        assertEquals("いかうえおあ", composing)
+        // 前のキーについての遅れた通知では、カーソルを動かさない
+        composer.selectionChanged(4, 4, 1, 4)
+        type("i")
+        assertEquals("いかうえおあい", composing)
+        composer.selectionChanged(2, 2, 1, 8)
+        type("u")
+        assertEquals("前いかうえおあいう", text)
+        // 触れた後に変換しても、全体が変換される
+        touch(1)
+        assertTrue(composer.press("Space"))
+        assertTrue(composer.press("Enter"))
+        assertEquals("", composing)
+        assertEquals(text.length, editor.selectionStart)
+    }
+
     @Test
     fun textFinishedByTheApplicationIsNotDuplicated() {
         type("kyouhaiitenkidesu")
