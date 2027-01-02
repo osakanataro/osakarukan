@@ -46,7 +46,8 @@ internal class Composer(
     fun press(key: String, near: List<Near>? = null): Boolean {
         val connection = connection() ?: return false
         if (isInDoubt) recover(connection)
-        if (touchedFrom >= 0 && (key.length == 1 || key in EDITS)) place(connection)
+        // 同じ働きのキーがいくつもあるので、キーでは分けない
+        if (touchedFrom >= 0) place(connection)
         var reply = send(if (near == null) Protocol.press(key) else Protocol.touch(key, near)) ?: return false
         if (reply.again == Again.Ask) {
             reply = reconvert(connection) ?: return false
@@ -99,9 +100,11 @@ internal class Composer(
     private fun mark(connection: InputConnection): Boolean? {
         val field = connection.getExtractedText(ExtractedTextRequest(), 0) ?: return null
         val text = field.text?.toString() ?: return null
-        val start = field.selectionEnd - caret
+        // 触れて移したカーソルは、まだ変換エンジンに伝わっていない
+        val start = if (touchedFrom >= 0) touchedFrom - field.startOffset else field.selectionEnd - caret
         val end = start + written.length
         if (field.selectionStart != field.selectionEnd || start < 0 || end > text.length) return false
+        if (field.selectionEnd !in start..end) return false
         if (!text.substring(start, end).equals(written, ignoreCase = true)) return false
         return if (connection.setComposingRegion(field.startOffset + start, field.startOffset + end)) true else null
     }
@@ -263,9 +266,6 @@ internal class Composer(
         /** 再変換のために調べる、カーソルの前の文字数。 */
         const val BEFORE = 100
         const val MAX_SELECTED = 256
-
-        /** 文字のほかに、カーソルの位置で働きが変わるキー。 */
-        val EDITS = setOf("Backspace", "Delete", "Left", "Right")
 
         /** 未確定の間だけの飾り。確定すると消える。 */
         const val COMPOSING = Spanned.SPAN_COMPOSING

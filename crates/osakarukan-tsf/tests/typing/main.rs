@@ -282,22 +282,27 @@ impl App {
     }
 }
 
+/// アプリやWindowsの側から、日本語入力のオンとオフを切り替える。
+fn switch(app: &App, on: bool) {
+    let compartments: ITfCompartmentMgr = app.manager.cast().unwrap();
+    unsafe {
+        let switch = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
+        switch
+            .unwrap()
+            .SetValue(app.client, &number(on.into()))
+            .unwrap();
+    }
+    pump();
+}
+
 /// アプリやWindowsが、日本語入力のオンとオフを切り替えたときは、それに従う。
 fn follows_the_switch(app: &App, before: &str) {
-    let switch = |on: bool| {
-        let compartments: ITfCompartmentMgr = app.manager.cast().unwrap();
-        unsafe {
-            let switch = compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE);
-            switch
-                .unwrap()
-                .SetValue(app.client, &number(on.into()))
-                .unwrap();
-        }
-        pump();
-        assert_eq!(app.is_open(), on);
-    };
+    let switch = |on| switch(app, on);
     switch(false);
     assert!(!app.key(b'A'.into()));
+    // 変換プロセスもオフになっていなければ、ここで逆にオフになる
+    assert!(app.key(ZENKAKU) && app.is_open());
+    switch(false);
     switch(true);
     app.type_keys("kak");
     assert_eq!(app.text(), format!("{before}かk"));
@@ -1123,7 +1128,7 @@ fn continues_after_a_restart(app: &App, folder: &Path) {
     // 欄に触れただけで、キーは打たない
     let keys: ITfKeyEventSink = app.service.cast().unwrap();
     unsafe { keys.OnSetFocus(true).unwrap() };
-    let _server = start();
+    let server = start();
     let glances = watch();
     let started = Instant::now();
     while !glances.try_iter().any(|glance| glance.focused) {
@@ -1147,6 +1152,18 @@ fn continues_after_a_restart(app: &App, folder: &Path) {
     app.type_keys("u");
     assert_eq!(app.text(), format!("{before}あいう"));
     assert!(app.key(ENTER));
+
+    // 伝わらなかったオンは、その後のオフが伝われば忘れる
+    switch(app, false);
+    drop(server);
+    std::thread::sleep(Duration::from_millis(300));
+    switch(app, true);
+    let _server = start();
+    std::thread::sleep(Duration::from_secs(3));
+    switch(app, false);
+    assert!(!app.key(b'A'.into()));
+    assert!(!app.key(SPACE));
+    assert!(!app.is_open());
 }
 
 fn offers_the_next_word(app: &App, before: &str) -> String {

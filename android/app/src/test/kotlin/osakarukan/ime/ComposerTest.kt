@@ -302,6 +302,19 @@ class ComposerTest {
         composer.selectionChanged(2, 2, 1, 8)
         type("u")
         assertEquals("前いかうえおあいう", text)
+        // 物理キーボードの、同じ働きの別のキー
+        touch(1)
+        assertTrue(composer.press("Ctrl+h"))
+        assertEquals("かうえおあいう", composing)
+        // 触れた直後に画面が回転しても、そこで続けられる
+        touch(1)
+        editor.setText(text)
+        editor.setSelection(2)
+        connection = editor.onCreateInputConnection(EditorInfo())
+        assertTrue(composer.resume())
+        type("ki")
+        assertEquals("かきうえおあいう", composing)
+        assertEquals("前かきうえおあいう", text)
         // 触れた後に変換しても、全体が変換される
         touch(1)
         assertTrue(composer.press("Space"))

@@ -292,9 +292,9 @@ impl State {
         if self.end_composition() {
             self.ask(&Request::Discard);
         }
-        if !self.tell_switch(on) {
-            self.wanted.set(Some(on));
-        }
+        // 伝わったら、前に伝わらなかった切り替えは忘れる
+        let is_told = self.tell_switch(on);
+        self.wanted.set((!is_told).then_some(on));
     }
 
     fn tell_switch(&self, on: bool) -> bool {
