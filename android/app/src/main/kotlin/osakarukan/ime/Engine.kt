@@ -18,6 +18,10 @@ internal object Engine {
     @JvmStatic
     external fun setPrivate(private: Boolean)
 
+    /** 画面がロックされている間、学習した語とユーザー辞書の語を、候補に出さないようにする。 */
+    @JvmStatic
+    external fun setLocked(locked: Boolean)
+
     /**
      * キーの合間に、次の変換を少し進める。[suggests]なら、[Protocol.SUGGEST]で出す変換を進める。
      *

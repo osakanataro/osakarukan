@@ -100,6 +100,12 @@ extern "system" fn Java_osakarukan_ime_Engine_setPrivate(_: JNIEnv, _: JClass, p
     with_session(|session| session.set_private(private != 0));
 }
 
+/// 画面がロックされている間、利用者が覚えさせた語を候補に出さないようにする。
+#[unsafe(no_mangle)]
+extern "system" fn Java_osakarukan_ime_Engine_setLocked(_: JNIEnv, _: JClass, locked: jboolean) {
+    with_session(|session| session.set_locked(locked != 0));
+}
+
 /// キーの合間に、次の変換を少し進める。続きがあれば`false`。
 #[unsafe(no_mangle)]
 extern "system" fn Java_osakarukan_ime_Engine_prepare(

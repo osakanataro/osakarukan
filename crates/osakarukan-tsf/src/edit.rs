@@ -5,11 +5,12 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use osakarukan_ipc::{Again, Reply};
-use windows::Win32::Foundation::{E_FAIL, POINT, RECT};
+use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::{
     VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4, VT_UNKNOWN, VariantClear,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{
     GUID_PROP_ATTRIBUTE, GUID_PROP_INPUTSCOPE, IS_DATE_FULLDATE, IS_DIGITS, IS_NUMBER,
     IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_PASSWORD, IS_PRIVATE, IS_SEARCH,
@@ -20,7 +21,9 @@ use windows::Win32::UI::TextServices::{
     TF_ES_ASYNCDONTCARE, TF_ES_READ, TF_ES_READWRITE, TF_ES_SYNC, TF_IAS_QUERYONLY, TF_SELECTION,
     TF_SELECTIONSTYLE,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{
+    ES_PASSWORD, GWL_STYLE, GetClassNameW, GetCursorPos, GetWindowLongW,
+};
 use windows::core::{Interface, Result, implement};
 
 use crate::local::Local;
@@ -517,6 +520,24 @@ pub enum Field {
     Password,
 }
 
+/// 種類を知らせない欄が、Windowsの標準の部品で、文字を伏せているか。
+///
+/// 自分で描く欄は、ここでは見分けられない。
+fn is_hidden(context: &ITfContext) -> bool {
+    let window = unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) };
+    let window = window.ok().filter(|window| !window.is_invalid());
+    hides_text(window.unwrap_or_else(|| unsafe { GetFocus() }))
+}
+
+fn hides_text(window: HWND) -> bool {
+    let mut name = [0; 256];
+    let length = unsafe { GetClassNameW(window, &mut name) }.max(0) as usize;
+    // `Edit`のほか、`RichEdit50W`や`WindowsForms10.EDIT.app...`など。ほかの部品では、同じ値が別の意味になる
+    let name = String::from_utf16_lossy(&name[..length]).to_ascii_lowercase();
+    let style = unsafe { GetWindowLongW(window, GWL_STYLE) };
+    name.contains("edit") && style & ES_PASSWORD != 0
+}
+
 /// カーソルの位置にある欄の種類。アプリの文章を読めないときは`None`。
 pub fn field(context: &ITfContext, client: u32) -> Option<Field> {
     let found = Rc::new(Cell::new(None));
@@ -526,7 +547,11 @@ pub fn field(context: &ITfContext, client: u32) -> Option<Field> {
         let scopes = scopes(&target, cookie).unwrap_or_default();
         let has = |scope| scopes.contains(&scope);
         result.set(Some(
-            if has(IS_PASSWORD) || has(IS_NUMERIC_PASSWORD) || has(IS_NUMERIC_PIN) {
+            if has(IS_PASSWORD)
+                || has(IS_NUMERIC_PASSWORD)
+                || has(IS_NUMERIC_PIN)
+                || is_hidden(&target)
+            {
                 Field::Password
             } else if has(IS_PRIVATE) {
                 Field::Private
@@ -548,7 +573,7 @@ pub fn describe(context: &ITfContext, client: u32, tell: impl Fn(osakarukan_ipc:
         let scopes = scopes(&target, cookie).unwrap_or_default();
         let has = |list: &[InputScope]| list.iter().any(|scope| scopes.contains(scope));
         tell(
-            if has(&[IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN]) {
+            if has(&[IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN]) || is_hidden(&target) {
                 Field::Password
             } else if has(&[
                 IS_NUMBER,
@@ -609,7 +634,49 @@ fn scopes(context: &ITfContext, cookie: u32) -> Result<Vec<InputScope>> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::WPARAM;
+
     use super::*;
+
+    #[test]
+    fn standard_password_fields_are_recognized() {
+        use windows::Win32::UI::Controls::EM_SETPASSWORDCHAR;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::{PCWSTR, w};
+        let create = |class: PCWSTR, style: i32| unsafe {
+            let style = WS_POPUP | WINDOW_STYLE(style as u32);
+            CreateWindowExW(
+                Default::default(),
+                class,
+                w!(""),
+                style,
+                0,
+                0,
+                9,
+                9,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let plain = create(w!("EDIT"), 0);
+        let hidden = create(w!("EDIT"), ES_PASSWORD);
+        let other = create(w!("BUTTON"), ES_PASSWORD);
+        assert!(hides_text(hidden));
+        assert!(!hides_text(plain) && !hides_text(other) && !hides_text(HWND::default()));
+        // 「表示する」ボタンなどで、途中で変わる
+        let set = |window, mark: usize| unsafe {
+            SendMessageW(window, EM_SETPASSWORDCHAR, Some(WPARAM(mark)), None)
+        };
+        set(hidden, 0);
+        set(plain, '*' as usize);
+        assert!(!hides_text(hidden) && hides_text(plain));
+        for window in [plain, hidden, other] {
+            let _ = unsafe { DestroyWindow(window) };
+        }
+    }
 
     #[test]
     fn writes_are_counted_until_they_run_or_are_dropped() {

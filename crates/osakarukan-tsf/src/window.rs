@@ -9,8 +9,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DeleteObject, EndPaint, FillRect,
     FrameRect, GetDC, GetMonitorInfoW, GetTextExtentPoint32W, HDC, HFONT, InvalidateRect,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SelectObject,
-    SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
+    SetBkMode, SetTextColor, TRANSPARENT, TextOutW, UpdateWindow,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,11 +26,59 @@ use crate::instance;
 
 const CLASS: PCWSTR = w!("osakarukan_candidates");
 
-const TEXT: COLORREF = COLORREF(0x0020_2020);
-const FAINT: COLORREF = COLORREF(0x0078_7878);
-const PAPER: COLORREF = COLORREF(0x00FF_FFFF);
-const SELECTED: COLORREF = COLORREF(0x00F7_E6D5);
-const BORDER: COLORREF = COLORREF(0x00B4_B4B4);
+#[derive(Clone, Copy)]
+struct Colors {
+    text: COLORREF,
+    faint: COLORREF,
+    paper: COLORREF,
+    selected: COLORREF,
+    border: COLORREF,
+}
+
+impl Colors {
+    const LIGHT: Self = Self {
+        text: COLORREF(0x0020_2020),
+        faint: COLORREF(0x0078_7878),
+        paper: COLORREF(0x00FF_FFFF),
+        selected: COLORREF(0x00F7_E6D5),
+        border: COLORREF(0x00B4_B4B4),
+    };
+    /// 画面キーボードの候補の帯と同じ色。
+    const DARK: Self = Self {
+        text: COLORREF(0x00FF_FFFF),
+        faint: COLORREF(0x00CC_CCCC),
+        paper: COLORREF(0x0026_2626),
+        selected: COLORREF(0x0073_4C2B),
+        border: COLORREF(0x0060_6060),
+    };
+
+    /// Windowsの設定に合わせる。調べられなければ、明るい色にする。
+    fn current() -> Self {
+        let (mut light, mut size) = (1_u32, 4_u32);
+        let read = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&raw mut light).cast()),
+                Some(&mut size),
+            )
+        };
+        if read.is_ok() && light == 0 {
+            Self::DARK
+        } else {
+            Self::LIGHT
+        }
+    }
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self::LIGHT
+    }
+}
 
 /// 96dpiでの寸法。
 const FONT: i32 = 18;
@@ -39,6 +88,7 @@ const PADDING: i32 = 6;
 struct Content {
     screen: Screen,
     dpi: i32,
+    colors: Colors,
 }
 
 impl Content {
@@ -67,8 +117,27 @@ thread_local! {
     static CONTENT: RefCell<Content> = RefCell::default();
 }
 
-/// 候補のウィンドウ、その持ち主（入力先のウィンドウ）、今の候補の番号、最後に出した文字の位置。
-pub struct Window(Cell<HWND>, Cell<HWND>, Cell<u32>, Cell<RECT>);
+/// 候補のウィンドウ、その持ち主（入力先のウィンドウ）、今の候補の番号、最後に出した文字の位置、
+/// 今の入力で文字の上に出したときの、その行の位置。
+pub struct Window(
+    Cell<HWND>,
+    Cell<HWND>,
+    Cell<u32>,
+    Cell<RECT>,
+    Cell<Option<(i32, i32)>>,
+);
+
+/// 一覧の上端と、文字の上に出すか。`was_above`なら、下に入るようになっても上のままにする。
+fn beside(place: &RECT, height: i32, area: &RECT, was_above: bool) -> (i32, bool) {
+    let above = place.top - height;
+    let fits_below = place.bottom + height <= area.bottom;
+    if fits_below && !(was_above && above >= area.top) {
+        (place.bottom, false)
+    } else {
+        // 文字を隠さないようにする
+        (above.max(area.top), true)
+    }
+}
 
 impl Window {
     pub fn new() -> Self {
@@ -77,7 +146,13 @@ impl Window {
             Cell::default(),
             Cell::default(),
             Cell::default(),
+            Cell::default(),
         )
+    }
+
+    /// 新しい入力を始める。前の入力で、文字の上と下のどちらに出したかを忘れる。
+    pub fn start_over(&self) {
+        self.4.take();
     }
 
     /// 今出ている候補の、文字の位置。出ていなければ`None`。
@@ -110,6 +185,7 @@ impl Window {
         let content = Content {
             screen: screen.clone(),
             dpi: dpi as i32,
+            colors: Colors::current(),
         };
         let size = measure(&content);
         CONTENT.with_borrow_mut(|current| *current = content);
@@ -122,10 +198,11 @@ impl Window {
         if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
             let area = info.rcWork;
             x = x.min(area.right - size.cx).max(area.left);
-            // 下に入らなければ、文字を隠さないように上に出す
-            if y + size.cy > area.bottom {
-                y = (place.top - size.cy).max(area.top);
-            }
+            // 候補の数が変わるたびに、同じ行の上と下を行き来しないようにする
+            let line = (place.top, place.bottom);
+            let is_above;
+            (y, is_above) = beside(&place, size.cy, &area, self.4.get() == Some(line));
+            self.4.set(is_above.then_some(line));
         }
         // スタートメニューなどは普通のウィンドウより手前にあるので、入力先を持ち主にする。
         // 持ち主が閉じると、候補のウィンドウも消える
@@ -149,6 +226,8 @@ impl Window {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
             let _ = InvalidateRect(Some(self.0.get()), None, false);
+            // 描画の知らせを配らないアプリでも見えるように、待たずに描く
+            let _ = UpdateWindow(self.0.get());
         }
     }
 
@@ -307,6 +386,7 @@ fn fill(dc: HDC, area: &RECT, color: COLORREF, frame: bool) {
 }
 
 fn draw(dc: HDC, content: &Content) {
+    let colors = content.colors;
     let size = measure(content);
     let whole = RECT {
         left: 0,
@@ -314,7 +394,7 @@ fn draw(dc: HDC, content: &Content) {
         right: size.cx,
         bottom: size.cy,
     };
-    fill(dc, &whole, PAPER, false);
+    fill(dc, &whole, colors.paper, false);
     let (height, gap) = (row_height(content), 2 * content.scale(PADDING));
     let write = |x: i32, y: i32, color: COLORREF, text: &str| unsafe {
         SetTextColor(dc, color);
@@ -333,21 +413,136 @@ fn draw(dc: HDC, content: &Content) {
                     right: size.cx - 1,
                     bottom: top + height,
                 };
-                fill(dc, &row, SELECTED, false);
+                fill(dc, &row, colors.selected, false);
             }
-            write(gap, top, FAINT, &number);
-            write(gap + number_width + gap, top, TEXT, &text);
+            write(gap, top, colors.faint, &number);
+            write(gap + number_width + gap, top, colors.text, &text);
             write(
                 gap + number_width + gap + text_width + gap,
                 top,
-                FAINT,
+                colors.faint,
                 &note,
             );
             top += height;
         }
         if let Some(footer) = content.footer() {
-            write(size.cx - gap - width(dc, &footer), top, FAINT, &footer);
+            write(
+                size.cx - gap - width(dc, &footer),
+                top,
+                colors.faint,
+                &footer,
+            );
         }
     });
-    fill(dc, &whole, BORDER, true);
+    fill(dc, &whole, colors.border, true);
+}
+
+#[cfg(test)]
+mod tests {
+    use osakarukan_ipc::Item;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetPixel, GetUpdateRect,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    use super::*;
+
+    fn screen(count: usize) -> Screen {
+        let item = |index| Item {
+            text: format!("候補{index}"),
+            learned: false,
+        };
+        Screen {
+            candidates: (0..count).map(item).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_list_stays_on_one_side_of_the_text() {
+        let area = RECT {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 800,
+        };
+        let at = |top| RECT {
+            left: 100,
+            top,
+            right: 110,
+            bottom: top + 20,
+        };
+        assert_eq!(beside(&at(100), 300, &area, false), (120, false));
+        assert_eq!(beside(&at(700), 300, &area, false), (400, true));
+        // 短くなって下に入るようになっても、上のまま
+        assert_eq!(beside(&at(700), 60, &area, true), (640, true));
+        assert_eq!(beside(&at(700), 60, &area, false), (720, false));
+        // 上には入らなくなったら、下に移す
+        assert_eq!(beside(&at(50), 60, &area, true), (70, false));
+    }
+
+    #[test]
+    fn the_list_is_drawn_at_once_and_does_not_jump() {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST) };
+        assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+        let window = Window::new();
+        let bottom = |count| {
+            window.show(&screen(count), place(info.rcWork.bottom));
+            let mut area = RECT::default();
+            unsafe { GetWindowRect(window.0.get(), &mut area).unwrap() };
+            // 描画の知らせを処理しなくても、描き終わっている
+            assert!(!unsafe { GetUpdateRect(window.0.get(), None, false) }.as_bool());
+            area.bottom
+        };
+        // 2件なら下に入り、9件なら入らない位置
+        fn place(bottom: i32) -> RECT {
+            RECT {
+                left: 100,
+                top: bottom - 170,
+                right: 110,
+                bottom: bottom - 150,
+            }
+        }
+        let top = place(info.rcWork.bottom).top;
+        assert!(bottom(2) > top);
+        assert_eq!(bottom(9), top);
+        assert_eq!(bottom(2), top);
+        window.start_over();
+        assert!(bottom(2) > top);
+        window.close();
+    }
+
+    #[test]
+    fn colors_follow_the_theme() {
+        for colors in [Colors::LIGHT, Colors::DARK] {
+            let content = Content {
+                screen: Screen {
+                    selected: Some(1),
+                    ..screen(3)
+                },
+                dpi: 96,
+                colors,
+            };
+            unsafe {
+                let screen = GetDC(None);
+                let dc = CreateCompatibleDC(Some(screen));
+                let size = measure(&content);
+                let bitmap = CreateCompatibleBitmap(screen, size.cx, size.cy);
+                let previous = SelectObject(dc, bitmap.into());
+                draw(dc, &content);
+                let row = row_height(&content);
+                assert_eq!(GetPixel(dc, 0, 0), colors.border);
+                assert_eq!(GetPixel(dc, 2, 2), colors.paper);
+                assert_eq!(GetPixel(dc, 2, row + 3), colors.selected);
+                SelectObject(dc, previous);
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(dc);
+                ReleaseDC(None, screen);
+            }
+        }
+    }
 }

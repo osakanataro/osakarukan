@@ -24,6 +24,15 @@ pub fn embed(name: &str, target: &str) {
     println!("cargo:rustc-link-arg-{target}={}", output.display());
 }
 
+/// `VCRUNTIME140.dll`など、使う部品をWindowsのフォルダーだけから読む。`target`は`embed`と同じ。
+///
+/// 指定しないと、読み込んだアプリのフォルダーにある、古い版や偽物が使われることがある。
+pub fn load_from_system(target: &str) {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-{target}=/DEPENDENTLOADFLAG:0x800");
+    }
+}
+
 fn resources(icon: &[u8]) -> Vec<u8> {
     let number = |at: usize| u32::from_le_bytes(icon[at..at + 4].try_into().unwrap()) as usize;
     let count = u16::from_le_bytes([icon[4], icon[5]]);

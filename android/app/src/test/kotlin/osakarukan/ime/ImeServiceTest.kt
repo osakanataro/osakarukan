@@ -1,21 +1,26 @@
 package osakarukan.ime
 
 import android.app.Application
+import android.app.KeyguardManager
 import android.inputmethodservice.InputMethodService
+import android.os.SystemClock
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.TextView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 
@@ -196,6 +201,172 @@ class ImeServiceTest {
         field.service.onStartInputView(info, true)
         field.type("k")
         assertEquals("今日あk", "${field.editor.text}")
+    }
+
+    private fun Field.move(info: EditorInfo) {
+        service.onFinishInput()
+        service.onStartInput(info, false)
+        service.onStartInputView(info, false)
+    }
+
+    private fun text(flags: Int = 0) = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT or flags }
+
+    /** 変換エンジンを読み込む間に打ったキーは、済んでから順に送る。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun keysTypedWhileLoadingAreKept() {
+        val field = open()
+        fun load() = ReflectionHelpers.callInstanceMethod<Unit>(field.service, "load")
+        load()
+        field.type("kyo")
+        assertEquals("", "${field.editor.text}")
+        settle()
+        field.type("u")
+        assertEquals("きょう", "${field.editor.text}")
+        field.press("Enter")
+        // 待つ間に欄を離れたら、打った文字をその欄に残し、次の欄には持ち込まない
+        load()
+        field.type("ab")
+        field.press("Enter")
+        field.move(text())
+        assertEquals("きょうab", "${field.editor.text}")
+        settle()
+        assertEquals("きょうab", "${field.editor.text}")
+    }
+
+    /** 確定に使ったEnterを押し続けても、アプリに送信や改行をさせない。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun holdingEnterCommitsOnly() {
+        val field = open()
+        fun down(code: Int, count: Int) =
+            field.service.onKeyDown(code, KeyEvent(0, 0, KeyEvent.ACTION_DOWN, code, count))
+        fun up(code: Int) = field.service.onKeyUp(code, KeyEvent(KeyEvent.ACTION_UP, code))
+        field.type("a")
+        for (count in 0..3) assertTrue(down(KeyEvent.KEYCODE_ENTER, count))
+        assertTrue(up(KeyEvent.KEYCODE_ENTER))
+        assertEquals("あ", "${field.editor.text}")
+        // 押し直せば渡す
+        assertFalse(down(KeyEvent.KEYCODE_ENTER, 0))
+        assertFalse(down(KeyEvent.KEYCODE_ENTER, 1))
+        assertFalse(up(KeyEvent.KEYCODE_ENTER))
+        // 消し続けると、確定した文字も消せる。渡したキーは、離したことも伝える
+        field.type("i")
+        assertTrue(down(KeyEvent.KEYCODE_DEL, 0))
+        assertFalse(down(KeyEvent.KEYCODE_DEL, 1))
+        assertFalse(up(KeyEvent.KEYCODE_DEL))
+    }
+
+    /** アプリが名前を付けたEnterでは、対になる番号を返す。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun aNamedEnterKeySendsItsOwnAction() {
+        val field = open()
+        val actions = mutableListOf<Int>()
+        field.editor.setOnEditorActionListener { _, action, _ -> actions.add(action) }
+        val info = text().apply {
+            imeOptions = EditorInfo.IME_ACTION_GO
+            actionLabel = "ログイン"
+            actionId = 100
+        }
+        field.move(info)
+        assertEquals("ログイン", field.panel.keyboard.look.action)
+        field.press("Enter")
+        assertEquals(listOf(100), actions)
+        // 改行する欄では、改行のまま
+        info.imeOptions = EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        field.move(info)
+        assertEquals("改行", field.panel.keyboard.look.action)
+        field.press("Enter")
+        assertEquals(listOf(100), actions)
+    }
+
+    /** 1文字ごとに欄が移っても、数字の面のまま打てる。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun digitsCanBeTypedAcrossFields() {
+        val field = open()
+        fun page() = field.panel.keyboard.look.page
+        val keyboard = field.panel.keyboard
+        keyboard.look = keyboard.look.copy(page = SoftKeys.SYMBOLS)
+        field.type("1")
+        field.move(text())
+        assertEquals(SoftKeys.SYMBOLS, page())
+        // しばらくしてから移ったときと、数字のほかを打ったときは、英字に戻る
+        field.type("2")
+        SystemClock.sleep(1500)
+        field.move(text())
+        assertEquals(SoftKeys.LETTERS, page())
+        keyboard.look = keyboard.look.copy(page = SoftKeys.SYMBOLS)
+        field.type("3?")
+        field.move(text())
+        assertEquals(SoftKeys.LETTERS, page())
+    }
+
+    /** 候補を望まない欄では、「A」の英字を未確定にしない。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun lettersGoStraightIntoFieldsWithoutSuggestions() {
+        val field = open()
+        field.press(SoftKeys.MODE)
+        fun isComposing() = BaseInputConnection.getComposingSpanStart(field.editor.text) >= 0
+        field.type("to")
+        assertTrue(isComposing())
+        field.press("Enter")
+        field.move(text(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS))
+        field.type("ls")
+        assertEquals("tols", "${field.editor.text}")
+        assertFalse(isComposing())
+        // 「あ」では、これまでどおり変換できる
+        field.press(SoftKeys.MODE)
+        field.type("a")
+        assertEquals("tolsあ", "${field.editor.text}")
+        assertTrue(isComposing())
+    }
+
+    /** ロック中は、登録した語も学習した語も候補に出さず、記録もしない。 */
+    @Test
+    @Config(qualifiers = "w800dp-h1200dp-keyshidden-nokeys")
+    fun ownWordsAreHiddenWhileLocked() {
+        val field = open()
+        val word = Word("かきくけこか", "試験語", "")
+        Engine.request(Protocol.addWord(word))
+        fun shown(): List<String> {
+            field.type("kakikukeko")
+            settle()
+            return field.panel.candidates().map { "${it.text}" }.also { field.press("Escape") }
+        }
+        fun lock(on: Boolean) {
+            shadowOf(field.service.getSystemService(KeyguardManager::class.java)).setIsDeviceLocked(on)
+            field.move(text())
+        }
+        fun learned() = Protocol.learned(Protocol.answer(Engine.request(Protocol.learned(""))!!).getOrThrow()).total
+        try {
+            assertTrue("試験語" in shown())
+            lock(true)
+            assertTrue("${shown()}", "試験語" !in shown())
+            field.type("kanji")
+            field.press("Space")
+            field.press("Space")
+            field.press("Enter")
+            assertEquals(0, learned())
+            lock(false)
+            assertTrue("試験語" in shown())
+        } finally {
+            Engine.request(Protocol.removeWord(word))
+            Engine.setLocked(false)
+        }
+    }
+
+    /** 分類を書き忘れた欄でも、日本語を打てる。 */
+    @Test
+    fun fieldsWithoutAClassAreText() {
+        val isJapanese = ImeService.Companion::isJapaneseField
+        assertTrue(isJapanese(InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE))
+        assertTrue(isJapanese(InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+        assertFalse(isJapanese(InputType.TYPE_NULL))
+        assertFalse(isJapanese(InputType.TYPE_TEXT_VARIATION_PASSWORD))
+        assertFalse(isJapanese(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED))
     }
 
     /** よく続けて使う語が、確定した直後に出る。触れると入り、カーソルを移すと消える。 */

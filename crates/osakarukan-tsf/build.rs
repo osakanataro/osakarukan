@@ -5,4 +5,5 @@ mod icon;
 
 fn main() {
     icon::embed("input.ico", "cdylib");
+    icon::load_from_system("cdylib");
 }

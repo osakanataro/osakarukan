@@ -59,6 +59,8 @@ pub struct Engine {
     english_by_touch: bool,
     correction: bool,
     following: bool,
+    /// 学習した語とユーザー辞書の語を、候補に使わない。
+    hides_own: bool,
     slips: Slips,
     /// 長い読みの、すでに変換した部分。打つたびに、初めから変換し直さないようにする。
     parts: RefCell<Vec<Part>>,
@@ -84,6 +86,7 @@ impl Engine {
             english_by_touch: true,
             correction: false,
             following: false,
+            hides_own: false,
             slips: Slips::default(),
             parts: RefCell::default(),
             deadline: Cell::default(),
@@ -196,6 +199,22 @@ impl Engine {
         self.following = enabled;
     }
 
+    /// 学習した語とユーザー辞書の語を、候補に使わないようにする。画面がロックされている間など、
+    /// 本人ではない人にも見えうるときに使う。記録を止めるのは`Input::set_private`。
+    pub fn hide_own_words(&mut self, hides: bool) {
+        self.hides_own = hides;
+    }
+
+    /// 候補に使ってよい学習。
+    fn usable_learning(&self) -> Option<&Learning> {
+        self.learning.as_ref().filter(|_| !self.hides_own)
+    }
+
+    /// 候補に使ってよいユーザー辞書。
+    fn usable_user(&self) -> Option<&UserDictionary> {
+        self.user.as_ref().filter(|_| !self.hides_own)
+    }
+
     /// 続けて確定した文節を記録する。`previous`は、その直前に確定した表記。
     pub(crate) fn link(&mut self, previous: Option<&str>, segments: &[Segment]) -> Result<()> {
         let Some(learning) = self.learning.as_mut().filter(|_| self.following) else {
@@ -210,7 +229,7 @@ impl Engine {
 
     /// `previous`を確定した後に、続けて確定しそうな文節。
     pub(crate) fn following(&self, previous: &str) -> Result<Vec<Clause>> {
-        match &self.learning {
+        match self.usable_learning() {
             Some(learning) if self.following => {
                 learning.following(previous, predict::DEFAULT_LIMIT)
             }
@@ -358,9 +377,9 @@ impl Engine {
             return Ok(None);
         }
         let dictionary = self.converter.system_dictionary();
-        let mut known = self.user.as_ref().and_then(|user| user.reading_of(text));
+        let mut known = self.usable_user().and_then(|user| user.reading_of(text));
         if known.is_none()
-            && let Some(learning) = &self.learning
+            && let Some(learning) = self.usable_learning()
         {
             known = learning.reading_of(text)?;
         }
@@ -439,7 +458,7 @@ impl Engine {
     pub(crate) fn predict_english(&self, typed: &str) -> Result<Vec<Prediction>> {
         match &self.english {
             Some(words) if self.prediction => {
-                predict::english(typed, words, self.learning.as_ref(), predict::DEFAULT_LIMIT)
+                predict::english(typed, words, self.usable_learning(), predict::DEFAULT_LIMIT)
             }
             _ => Ok(Vec::new()),
         }
@@ -537,8 +556,8 @@ impl Engine {
 
     fn words(&self) -> Words<'_> {
         Words {
-            learning: self.learning.as_ref(),
-            user: self.user.as_ref(),
+            learning: self.usable_learning(),
+            user: self.usable_user(),
             dictionary: self.converter.system_dictionary(),
         }
     }
@@ -558,8 +577,8 @@ impl Engine {
     fn sentences<T>(&self, run: impl FnOnce(&Sentences) -> Result<T>) -> Result<T> {
         let llm = |reading: &str, context: &str| self.best(reading, context);
         run(&Sentences {
-            learning: self.learning.as_ref(),
-            user: self.user.as_ref(),
+            learning: self.usable_learning(),
+            user: self.usable_user(),
             dictionary: self.converter.system_dictionary(),
             llm: &llm,
         })

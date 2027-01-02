@@ -1,11 +1,13 @@
 package osakarukan.ime
 
+import android.app.KeyguardManager
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.Trace
 import android.text.InputType
 import android.view.KeyEvent
@@ -39,6 +41,26 @@ class ImeService : InputMethodService() {
     /** 今の入力欄が、学習に記録しないことを望んでいる。 */
     private var isPrivate = false
 
+    /** 画面がロックされている。通知からの返信などで、本人ではない人も打てる。 */
+    private var isLocked = false
+
+    /** 今の入力欄が、候補を出さないことを望んでいる。 */
+    private var isBare = false
+
+    /** アプリが名前を付けたEnterで、アプリに返す番号。なければ0。 */
+    private var actionId = 0
+
+    /** 変換エンジンの読み込みを待っている。 */
+    private var isLoading = false
+
+    /** 読み込みを待つ間に打った、画面キーボードのキー。終わってから順に送る。 */
+    private val pending = mutableListOf<Pair<String, List<Near>>>()
+
+    /** 文字の欄で、画面キーボードの数字を最後に打った時刻と、そのアプリ。 */
+    private var digitAt = Long.MIN_VALUE
+    private var digitIn: String? = null
+    private var currentPackage: String? = null
+
     /** 押したときに処理したキー。離したことも、アプリに伝えない。 */
     private val held = mutableSetOf<Int>()
 
@@ -55,19 +77,40 @@ class ImeService : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
-        Host.load(this) { if (isInputViewShown) turnOnOnce() }
+        load()
+    }
+
+    private fun load() {
+        isLoading = true
+        Host.load(this) {
+            isLoading = false
+            if (isInputViewShown || pending.isNotEmpty()) turnOnOnce()
+            sendPending()
+        }
+    }
+
+    /** 読み込みを待つ間に打ったキーを送る。読み込めなかったら、英字のまま入る。 */
+    private fun sendPending() {
+        if (pending.isEmpty()) return
+        val keys = pending.toList()
+        pending.clear()
+        panel?.bar?.showNote("")
+        for ((name, near) in keys) type(name, near)
     }
 
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         held.clear()
         isAllowed = isJapaneseField(attribute.inputType)
-        if (Host.state == Host.State.FAILED) Host.load(this)
+        isBare = attribute.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0
+        if (Host.state == Host.State.FAILED) load()
         isPrivate = attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        val wasLocked = isLocked
+        isLocked = getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
         // 画面の回転や、打つたびに文字を入れ直すアプリでは、同じ欄が始め直される。続けられなければ、
         // アプリに残る文字を終えてから、次の文字を打てるようにする
         val isReady = Host.state == Host.State.READY
-        if (!(restarting && isAllowed && isReady && composer.resume())) {
+        if (!(restarting && isAllowed && isReady && isLocked == wasLocked && composer.resume())) {
             if (restarting) composer.finish()
             if (isReady) composer.reset()
         }
@@ -82,6 +125,9 @@ class ImeService : InputMethodService() {
 
     override fun onFinishInput() {
         super.onFinishInput()
+        // 読み込みの前に欄を離れたら、打った文字だけを残す
+        for ((name, _) in pending) if (name.length == 1 || name == "Space") pass(name)
+        pending.clear()
         isAllowed = false
         composer.reset()
         Host.saveNow()
@@ -117,8 +163,9 @@ class ImeService : InputMethodService() {
             // 「変換」は、入力がなければ切り替えや再変換に、あれば候補を送るのに使う
             isOnce = key != null &&
                 (Keys.isSwitch(key) || key.endsWith("Henkan") && !composer.isComposing)
-        } else if (isOnce && code in held) {
-            return true
+        } else if (code in held) {
+            // 確定に使ったEnterなどを離すのが遅れても、アプリに送信や改行をさせない
+            if (isOnce || key != null && !composer.isComposing && Keys.isFinal(key)) return true
         }
         // オフの間の普通の文字は、変換エンジンに尋ねるまでもなくアプリに渡す
         val isPlain = !isOn && !composer.isComposing && key?.length == 1
@@ -128,13 +175,20 @@ class ImeService : InputMethodService() {
                 return true
             }
         }
+        // ここからはアプリに渡すので、離したことも伝える
+        held -= code
         return super.onKeyDown(code, event)
+    }
+
+    private fun tellField() {
+        Engine.setPrivate(isPrivate || isLocked)
+        Engine.setLocked(isLocked)
     }
 
     /** キーを変換エンジンに送る。アプリに渡すキーなら`false`。[near]は、画面キーボードのキーのときだけ渡す。 */
     private fun send(key: String, near: List<Near>? = null): Boolean {
         // エンジンを読み込み直した後でも、記録しない指定が必ず先に伝わるようにする
-        Engine.setPrivate(isPrivate)
+        tellField()
         Trace.beginSection("osakarukan key")
         val isUsed = composer.press(key, near)
         Trace.endSection()
@@ -151,7 +205,7 @@ class ImeService : InputMethodService() {
     private fun choose(index: Int) {
         if (Host.state != Host.State.READY) return
         if (!isWaiting && screen?.candidates?.isEmpty() == true) {
-            Engine.setPrivate(isPrivate)
+            tellField()
             composer.follow(index)
             Host.afterKey(null)
             return
@@ -168,9 +222,21 @@ class ImeService : InputMethodService() {
         send("${place + 1}")
     }
 
-
     /** 画面キーボードのキー。 */
     private fun type(name: String, near: List<Near>) {
+        if (isLoading && isAllowed) {
+            // 初めての読み込みでは、終わるとオンになるので、切り替えのキーは要らない
+            if (name != SoftKeys.MODE || hasTurnedOn) pending += name to near
+            panel?.bar?.showNote("準備しています")
+            return
+        }
+        if (isAllowed) {
+            val isDigit = name.length == 1 && name[0] in '0'..'9'
+            digitAt = if (isDigit) SystemClock.uptimeMillis() else Long.MIN_VALUE
+            digitIn = currentPackage
+        }
+        // 候補を望まない欄の英字は、確定を待たずに入れる
+        if (isBare && !isOn && !composer.isComposing && name.length == 1) return pass(name)
         val isReady = isAllowed && Host.state == Host.State.READY
         if (name == SoftKeys.MODE) {
             if (isReady) send("Zenkaku")
@@ -185,7 +251,10 @@ class ImeService : InputMethodService() {
             "Backspace" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
             "Left" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
             "Right" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
-            "Enter" -> if (!sendDefaultEditorAction(true)) sendKeyChar('\n')
+            "Enter" -> when {
+                actionId != 0 -> currentInputConnection?.performEditorAction(actionId)
+                !sendDefaultEditorAction(true) -> sendKeyChar('\n')
+            }
             "Space" -> currentInputConnection?.commitText(" ", 1)
             // 変換の途中だけのキー
             SoftKeys.SHORTEN, SoftKeys.LENGTHEN -> Unit
@@ -201,6 +270,7 @@ class ImeService : InputMethodService() {
 
     override fun onStartInputView(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInputView(attribute, restarting)
+        currentPackage = attribute.packageName
         area?.isFull = false
         turnOnOnce()
         val keyboard = panel?.keyboard ?: return
@@ -208,11 +278,22 @@ class ImeService : InputMethodService() {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> true
             else -> false
         }
-        val hasAction = attribute.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0 &&
+        // 1文字ごとに次の欄へ移る入力では、数字の面を続けて使えるようにする
+        val isNext = isAllowed && digitIn == attribute.packageName &&
+            digitAt != Long.MIN_VALUE && SystemClock.uptimeMillis() - digitAt < NEXT_FIELD
+        val page = when {
+            restarting || isNext -> keyboard.look.page
+            isNumber -> SoftKeys.SYMBOLS
+            else -> SoftKeys.LETTERS
+        }
+        val canAct = attribute.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION == 0
+        val label = attribute.actionLabel?.takeIf { canAct }
+        actionId = if (label != null) attribute.actionId else 0
+        val hasAction = canAct &&
             attribute.imeOptions and EditorInfo.IME_MASK_ACTION > EditorInfo.IME_ACTION_NONE
-        val action = attribute.actionLabel ?: if (hasAction) getTextForImeAction(attribute.imeOptions) else null
+        val action = label ?: if (hasAction) getTextForImeAction(attribute.imeOptions) else null
         keyboard.look = keyboard.look.copy(
-            page = if (restarting) keyboard.look.page else if (isNumber) SoftKeys.SYMBOLS else SoftKeys.LETTERS,
+            page = page,
             shift = if (restarting) keyboard.look.shift else SoftKeys.Shift.OFF,
             isOn = isOn && isAllowed,
             isAllowed = isAllowed,
@@ -358,9 +439,14 @@ class ImeService : InputMethodService() {
     internal companion object {
         private const val BAR_KEPT = 1000L
 
+        /** 数字を打ってから、アプリが次の欄に移すまでの時間の上限（ミリ秒）。 */
+        private const val NEXT_FIELD = 1000L
+
         /** 日本語を入力してよい欄か。パスワード、数字、文字入力ではない画面では何もしない。 */
         fun isJapaneseField(type: Int): Boolean {
-            if (type and InputType.TYPE_MASK_CLASS != InputType.TYPE_CLASS_TEXT) return false
+            val kind = type and InputType.TYPE_MASK_CLASS
+            // 分類を書き忘れたアプリでも、ほかの指定があれば文字の欄とみなす。何もなければ、端末の画面など
+            if (kind != InputType.TYPE_CLASS_TEXT && (kind != 0 || type == 0)) return false
             return when (type and InputType.TYPE_MASK_VARIATION) {
                 InputType.TYPE_TEXT_VARIATION_PASSWORD,
                 InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,

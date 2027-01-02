@@ -1,9 +1,15 @@
 package osakarukan.ime
 
 import android.app.AlertDialog
+import android.graphics.Rect
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.ListView
+import android.widget.ScrollView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -133,6 +139,37 @@ class ListActivityTest {
         assertEquals("全部で3回：隣のキー 2回（66%）、余分なキー 1回（33%）\n2件", screen.status())
         ask(Protocol.CLEAR_LEARNING)
         assertEquals(0, Protocol.revisions(ask(Protocol.revisions(""))).total)
+    }
+
+    /** 探すためや登録するために打った語は、学習させない。 */
+    @Test
+    fun wordsTypedToSearchAreNotLearned() {
+        val screen = Robolectric.buildActivity(WordsActivity::class.java).setup().get()
+        for (id in List(3) { WordsActivity.READING + it } + ListActivity.SEARCH) {
+            val info = EditorInfo()
+            screen.findViewById<EditText>(id).onCreateInputConnection(info)
+            assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+        }
+    }
+
+    /** キーボードが出て画面が低くなっても、「登録」まで動かせて、一覧も見える。 */
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun everyControlIsReachableOnALowScreen() {
+        val screen = Robolectric.buildActivity(WordsActivity::class.java).setup().get()
+        settle()
+        val column = screen.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        fun exactly(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
+        column.measure(exactly(640), exactly(180))
+        column.layout(0, 0, 640, 180)
+        val list = screen.findViewById<View>(ListActivity.LIST)
+        assertTrue("${list.height}", list.height >= 40)
+        val add = screen.findViewById<View>(WordsActivity.ADD)
+        val frame = generateSequence(add.parent) { it.parent }.filterIsInstance<ScrollView>().first()
+        assertTrue(frame.canScrollVertically(1))
+        add.requestRectangleOnScreen(Rect(0, 0, add.width, add.height), true)
+        val visible = Rect(0, 0, add.width, add.height).also { frame.offsetDescendantRectToMyCoords(add, it) }
+        assertTrue("$visible", visible.top >= frame.scrollY && visible.bottom <= frame.scrollY + frame.height)
     }
 
     /** ウィンドウの大きさを変えても、書きかけの語が消えない。 */

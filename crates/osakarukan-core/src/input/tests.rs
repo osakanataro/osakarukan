@@ -11,6 +11,7 @@ use crate::dictionary::Dictionary;
 use crate::learning::Learning;
 use crate::llm::Llm;
 use crate::protect::default_protector;
+use crate::user_dictionary::{UserDictionary, Word};
 
 /// 決まった変換を返すLLMの代わり。知らない読みはそのまま返す。
 struct Table;
@@ -1354,6 +1355,52 @@ type Break = fn(&mut Keyboard);
 type Switch = fn(&mut Keyboard, bool);
 
 /// 次の語の予測をオンにして始める。
+#[test]
+fn own_words_are_hidden_while_the_screen_is_locked() {
+    let mut k = following_keyboard();
+    let mut user = UserDictionary::open(&k._dir.path().join("u")).unwrap();
+    user.add(Word {
+        reading: "かんじ".into(),
+        surface: "莞爾".into(),
+        note: String::new(),
+    })
+    .unwrap();
+    k.engine.user = Some(user);
+    // 「感じ」を選んで学習し、「書く」とのつながりも覚えさせる
+    for _ in 0..2 {
+        k.press("'kanji Space Space Enter");
+        k.press("'kaku Space Enter");
+    }
+    let convert = |k: &mut Keyboard| {
+        k.press("'kanji Space Space");
+        let found: Vec<_> = k
+            .input
+            .view()
+            .candidates
+            .iter()
+            .map(|c| c.surface.clone())
+            .collect();
+        k.press("Escape Escape Escape");
+        found
+    };
+    let open = convert(&mut k);
+    assert!(open.contains(&"莞爾".to_string()), "{open:?}");
+
+    k.engine.hide_own_words(true);
+    k.input.set_private(true);
+    k.input.drop_candidates_ahead();
+    let hidden = convert(&mut k);
+    assert!(!hidden.contains(&"莞爾".to_string()), "{hidden:?}");
+    assert_eq!(hidden[0], "漢字");
+    k.press("'kanji Space Enter");
+    assert!(k.input.view().following.is_empty());
+
+    k.engine.hide_own_words(false);
+    k.input.set_private(false);
+    k.input.drop_candidates_ahead();
+    assert_eq!(convert(&mut k), open);
+}
+
 fn following_keyboard() -> Keyboard {
     let mut k = Keyboard::new(Style::MsIme);
     k.engine.set_following_enabled(true);

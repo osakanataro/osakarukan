@@ -33,6 +33,9 @@ internal object Keys {
     fun isSwitch(name: String) =
         name.substringAfterLast('+') in setOf("Zenkaku", "Eisu", "Hiragana", "Muhenkan")
 
+    /** 入力を終えるキーか。押し続けている間の続きを、アプリに渡さない。 */
+    fun isFinal(name: String) = name.substringAfterLast('+') in setOf("Enter", "Escape", "Tab") || name == "Ctrl+m"
+
     fun isNextKeyboard(code: Int, meta: Int): Boolean {
         val both = KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON
         val others = KeyEvent.META_ALT_ON or KeyEvent.META_META_ON

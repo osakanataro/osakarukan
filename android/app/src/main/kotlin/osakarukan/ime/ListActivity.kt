@@ -2,19 +2,39 @@ package osakarukan.ime
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
 import java.text.DateFormat
 import java.util.Date
 import org.json.JSONObject
+
+/** 探したり登録したりするために打った語を、学習させない。 */
+private fun EditText.keepUnlearned() {
+    imeOptions = imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+}
+
+/**
+ * 一覧の上の部分。画面が低いときは、ここだけを動かせる。
+ *
+ * キーボードが出ていても、すべての欄とボタンに届き、一覧も少しは見えるようにする。
+ */
+private class Top(context: Context) : ScrollView(context) {
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val limit = MeasureSpec.getSize(heightSpec) * 2 / 3
+        super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+    }
+}
 
 /** 検索できる一覧の画面。[T]は1行の内容。 */
 abstract class ListActivity<T : Any> : Activity() {
@@ -49,13 +69,14 @@ abstract class ListActivity<T : Any> : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(space, space, space, 0)
         }
-        column.addView(top)
+        column.addView(Top(this).apply { addView(top) })
         top.addView(TextView(this).apply { text = help })
         addControls(top)
         search = EditText(this).apply {
             id = SEARCH
             hint = searchHint
             isSingleLine = true
+            keepUnlearned()
         }
         top.addView(search)
         message = TextView(this).apply { id = MESSAGE }
@@ -175,6 +196,7 @@ class WordsActivity : ListActivity<Word>() {
                 id = READING + index
                 hint = name
                 isSingleLine = true
+                keepUnlearned()
             }
         }
         fields.forEach(column::addView)

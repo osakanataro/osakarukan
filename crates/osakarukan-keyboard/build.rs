@@ -5,6 +5,7 @@ mod icon;
 
 fn main() {
     icon::embed("app.ico", "bins");
+    icon::load_from_system("bins");
     println!("cargo:rerun-if-changed=keyboard.manifest");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let folder = std::env::var("CARGO_MANIFEST_DIR").unwrap();

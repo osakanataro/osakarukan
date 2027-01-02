@@ -20,6 +20,8 @@ pub struct Session {
     inputs: HashMap<u64, Input>,
     /// 今の入力欄が、学習を望んでいない。
     private: bool,
+    /// 画面がロックされている。
+    locked: bool,
 }
 
 /// 依頼の結果。
@@ -39,6 +41,7 @@ impl Session {
             store,
             inputs,
             private: false,
+            locked: false,
         })
     }
 
@@ -87,6 +90,18 @@ impl Session {
             self.inputs
                 .values_mut()
                 .for_each(|input| input.set_private(private));
+        }
+    }
+
+    /// 画面がロックされている間、学習した語とユーザー辞書の語を候補に出さないようにする。
+    pub fn set_locked(&mut self, locked: bool) {
+        if self.locked != locked {
+            self.locked = locked;
+            self.engine.hide_own_words(locked);
+            // 前もって求めた候補に、隠す語が入っていることがある
+            for input in self.inputs.values_mut() {
+                input.drop_candidates_ahead();
+            }
         }
     }
 

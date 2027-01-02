@@ -110,11 +110,13 @@ pub struct State {
     /// 日本語入力のオン/オフが、外から切り替えられた知らせの登録。
     switch: RefCell<Option<(ITfSource, u32)>>,
     /// 返事がなく、文字を残して入力を終えたときのキー。アプリに渡すと、`Enter`なら
-    /// 書きかけのまま送信されうるので、IMEで止める。
+    /// 書きかけのまま送信されうるので、IMEで止める。入力を終えたキーの繰り返しも止める。
     stopped: Cell<Option<Stopped>>,
     /// 最後に確定した文字。カーソルがその直後を離れたら空にする。
     last: RefCell<String>,
     watched: RefCell<Option<Watched>>,
+    /// 今の未確定の文字を出した欄と、その内容。ほかのアプリから戻ったときに、候補を出し直す。
+    latest: RefCell<Option<(ITfContext, Rc<Reply>)>>,
     _alive: Alive,
 }
 
@@ -136,6 +138,7 @@ impl TextService {
             stopped: Cell::default(),
             last: RefCell::default(),
             watched: RefCell::default(),
+            latest: RefCell::default(),
             _alive: Alive::new(),
         }))
     }
@@ -260,6 +263,7 @@ impl State {
     fn end_composition(&self) -> bool {
         self.late.stop();
         self.hide();
+        self.latest.take();
         let was_waiting = self.turn.end();
         let composition = self.composition.borrow_mut().take();
         let (Some(composition), Ok(active)) = (composition, self.active()) else {
@@ -301,6 +305,12 @@ impl State {
         let key = if on { "ImeOn" } else { "ImeOff" };
         self.ask(&Request::Press(key.into())).is_some()
     }
+}
+
+/// 入力を終えるキーか。
+fn is_final(name: &str) -> bool {
+    let key = name.rsplit('+').next().unwrap_or_default();
+    matches!(key, "Enter" | "Escape" | "Tab")
 }
 
 /// 日本語入力のオン/オフを置く場所。Windowsとアプリも読み書きする。
@@ -376,7 +386,9 @@ impl TextService_Impl {
             self.stop(key, true);
             return Ok(true.into());
         }
-        let Some(reply) = keys::name(key.0).and_then(|name| self.ask(&Request::Press(name))) else {
+        let name = keys::name(key.0).unwrap_or_default();
+        let is_final = is_final(&name);
+        let Some(reply) = self.ask(&Request::Press(name)) else {
             let had_text = self.lost(key);
             if had_text {
                 self.stop(key, true);
@@ -396,12 +408,19 @@ impl TextService_Impl {
         // 状態を伝えられなくても、入力は続ける
         let _ = self.show_state(&active, reply.screen.on);
         self.show(context, &active, Rc::new(reply.clone()))?;
+        if is_final && reply.consumed && self.composition.borrow().is_none() {
+            // 確定に使ったEnterなどを離すのが遅れても、アプリに送信や改行をさせない
+            self.stop(key, true);
+        }
         Ok(reply.consumed.into())
     }
 
     fn show(&self, context: &ITfContext, active: &Active, reply: Rc<Reply>) -> Result<()> {
         self.late.stop();
         self.window.renew();
+        if self.composition.borrow().is_none() {
+            self.window.start_over();
+        }
         let sink: ITfCompositionSink = self.to_interface();
         let shown = edit::update(
             context,
@@ -425,7 +444,20 @@ impl TextService_Impl {
         if !reply.commit.is_empty() {
             self.watch(context, &reply.commit);
         }
+        let latest = self.composition.borrow().is_some();
+        let latest = latest.then(|| (context.clone(), reply.clone()));
+        self.latest.replace(latest);
+        self.offer_candidates(context, active, &reply);
+        shown.map(drop)
+    }
+
+    /// `reply`の候補を出す。入力の途中なら、変換を加えたものが届いてから出す。
+    fn offer_candidates(&self, context: &ITfContext, active: &Active, reply: &Rc<Reply>) {
         if reply.screen.is_typing() && self.connection.borrow_mut().ask_later(&Request::Suggest) {
+            if !self.late.works() {
+                // 届いても出せないアプリでは、予測だけでも出す
+                let _ = self.show_candidates(context, active, reply);
+            }
             // 予測だけを先に出すと、変換を加えたときに並びがずれる。届くまでは前の候補を残す
             let service = self.to_object();
             let (context, active) = (context.clone(), active.clone());
@@ -433,9 +465,18 @@ impl TextService_Impl {
                 .start(LOOK_EVERY, move || service.show_later(&context, &active));
         } else {
             // 候補を出せなくても、キーは処理したので、アプリには渡さない
-            let _ = self.show_candidates(context, active, &reply);
+            let _ = self.show_candidates(context, active, reply);
         }
-        shown.map(drop)
+    }
+
+    /// ほかのアプリから戻ったとき、未確定の文字が残っていれば、候補を出し直す。
+    fn show_again(&self) {
+        let latest = self.latest.borrow().clone();
+        if let (Some((context, reply)), true, Ok(active)) =
+            (latest, self.composition.borrow().is_some(), self.active())
+        {
+            self.offer_candidates(&context, &active, &reply);
+        }
     }
 
     /// 確定した文字の直後からカーソルが離れたら、前後の語をつなげないように、知らせを受ける。
@@ -486,7 +527,8 @@ impl TextService_Impl {
         }
         // まだ出していなければ`None`、文字の位置に出せたら`Some(true)`
         let is_placed = Rc::new(Cell::new(None));
-        let has_waited = Rc::new(Cell::new(false));
+        // 調べ直せないアプリでは、待たずに代わりの位置に出す
+        let has_waited = Rc::new(Cell::new(!self.late.works()));
         let (placed, waited) = (is_placed.clone(), has_waited.clone());
         let show = move |place: Option<RECT>| {
             // 答えを待つ間に、確定したり、別の候補に替わったりしていることがある
@@ -515,7 +557,9 @@ impl TextService_Impl {
                     return false;
                 }
                 tried.set(tried.get() + 1);
-                has_waited.set(tried.get() >= PLACE_WAITS);
+                if tried.get() >= PLACE_WAITS {
+                    has_waited.set(true);
+                }
                 let _ = locate();
                 tried.get() < PLACE_TRIES
             });
@@ -649,6 +693,9 @@ impl ITfKeyEventSink_Impl for TextService_Impl {
                 None
             };
             self.tell_focus(document.as_ref());
+            if foreground.as_bool() {
+                self.show_again();
+            }
             Ok(())
         })
     }
@@ -688,6 +735,7 @@ impl ITfCompositionSink_Impl for TextService_Impl {
             };
             if is_current {
                 self.composition.take();
+                self.latest.take();
                 self.late.stop();
                 self.hide();
                 self.turn.end();

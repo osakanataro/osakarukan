@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -19,11 +20,23 @@ struct Entry {
 thread_local! {
     static WORKS: RefCell<Vec<Entry>> = RefCell::default();
     static LAST: Cell<u64> = const { Cell::new(0) };
+    /// 届いたタイマーの数。
+    static TICKS: Cell<u64> = const { Cell::new(0) };
 }
+
+/// 始めてからこれだけ経っても1回も動かなければ、タイマーが届いていない。
+const OVERDUE: Duration = Duration::from_millis(200);
+/// 続けてこの回数だけ届かなければ、知らせを配らないアプリとみなす。忙しいだけのこともあるので、1回では決めない。
+const MISSES: u32 = 2;
 
 /// `false`を返すまで、繰り返し行う仕事。アプリのメッセージの処理の合間に動く。
 #[derive(Default)]
-pub struct Late(Cell<u64>);
+pub struct Late {
+    id: Cell<u64>,
+    /// 最後に始めた時刻と、そのときの`TICKS`。
+    started: Cell<Option<(Instant, u64)>>,
+    misses: Cell<u32>,
+}
 
 impl Late {
     /// `every`ミリ秒ごとに`work`を行う。前の仕事は止める。
@@ -35,13 +48,26 @@ impl Late {
         }
         let id = LAST.get() + 1;
         LAST.set(id);
-        self.0.set(id);
+        self.id.set(id);
+        self.started.set(Some((Instant::now(), TICKS.get())));
         let work = Rc::new(work);
         WORKS.with_borrow_mut(|works| works.push(Entry { id, timer, work }));
     }
 
     pub fn stop(&self) {
-        end(self.0.take());
+        if let Some((started, ticks)) = self.started.take() {
+            if ticks != TICKS.get() {
+                self.misses.set(0);
+            } else if started.elapsed() > OVERDUE {
+                self.misses.set(self.misses.get().saturating_add(1));
+            }
+        }
+        end(self.id.take());
+    }
+
+    /// 仕事が動く見込みがあるか。タイマーの知らせを配らないアプリでは`false`。
+    pub fn works(&self) -> bool {
+        self.misses.get() < MISSES
     }
 }
 
@@ -59,6 +85,7 @@ fn end(id: u64) {
 }
 
 extern "system" fn tick(_: HWND, _: u32, timer: usize, _: u32) {
+    TICKS.set(TICKS.get() + 1);
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let found = WORKS.with_borrow(|works| {
             let entry = works.iter().find(|entry| entry.timer == timer)?;
@@ -90,6 +117,27 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn an_application_without_timers_is_noticed() {
+        let late = Late::default();
+        for _ in 0..MISSES {
+            assert!(late.works());
+            late.start(10, || true);
+            std::thread::sleep(OVERDUE + Duration::from_millis(50));
+            late.stop();
+        }
+        assert!(!late.works());
+        // すぐに止めたときは、数えない
+        late.start(10, || true);
+        late.stop();
+        assert!(!late.works());
+        // 届くようになったら、元に戻る
+        late.start(10, || true);
+        pump(100);
+        late.stop();
+        assert!(late.works());
     }
 
     #[test]

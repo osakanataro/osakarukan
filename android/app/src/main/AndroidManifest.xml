@@ -58,19 +58,22 @@
             android:name=".LearnedActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
-            android:label="@string/learned" />
+            android:label="@string/learned"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".WordsActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
-            android:label="@string/words" />
+            android:label="@string/words"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".RevisionsActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize"
             android:exported="false"
-            android:label="@string/revisions" />
+            android:label="@string/revisions"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".LicensesActivity"

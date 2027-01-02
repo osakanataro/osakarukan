@@ -25,7 +25,7 @@ use osakarukan_ipc::{Glance, KEYBOARD_TITLE, Manage, Preferences, Report, Reques
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
+    DeleteDC, DeleteObject, GetDC, GetDIBits, GetUpdateRect, ReleaseDC, SelectObject, ValidateRect,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::System::Com::{
@@ -48,7 +48,7 @@ use windows::Win32::UI::TextServices::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetWindowRect,
     GetWindowThreadProcessId, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
+    WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{GUID, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Result, implement, s, w};
 
@@ -61,6 +61,7 @@ const ENTER: u16 = 0x0D;
 const SPACE: u16 = 0x20;
 const EISU: u16 = 0xF0;
 const ESCAPE: u16 = 0x1B;
+const BACKSPACE: u16 = 0x08;
 const TAB: u16 = 0x09;
 const DOWN: u16 = 0x28;
 const HENKAN: u16 = 0x1C;
@@ -92,9 +93,19 @@ struct App {
     slowest: std::cell::Cell<Duration>,
 }
 
+thread_local! {
+    /// 描画とタイマーの知らせを配らないアプリのまねをする。
+    static IS_DEAF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn pump() {
     let mut message = MSG::default();
     while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+        if IS_DEAF.get() && matches!(message.message, WM_PAINT | WM_TIMER) {
+            // 描かれるまで届き続けるので、描いたことにする
+            let _ = unsafe { ValidateRect(Some(message.hwnd), None) };
+            continue;
+        }
         unsafe { DispatchMessageW(&message) };
     }
 }
@@ -658,6 +669,9 @@ fn types_into_an_application_without_registration() {
 
     waits_for_the_place_of_the_text(&app);
     lets_the_application_draw_the_candidates(&app);
+    shows_the_candidates_again_after_coming_back(&app);
+    shows_candidates_in_a_deaf_application(&app);
+    stops_the_rest_of_a_held_enter(&app);
 
     // 設定画面での変更が、つながっているアプリにすぐ効く
     let set = |style: &str, learning| {
@@ -927,6 +941,78 @@ fn waits_for_the_place_of_the_text(app: &App) {
     assert!(found.is_some());
     while app.key(ESCAPE) {}
     field::place(Some(PLACE));
+}
+
+fn wait_for_candidates(limit: u64) -> bool {
+    let started = Instant::now();
+    while candidate_window().is_none() && started.elapsed() < Duration::from_millis(limit) {
+        pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    candidate_window().is_some()
+}
+
+/// ほかのアプリに移ると候補を隠し、戻ると出し直す。
+fn shows_the_candidates_again_after_coming_back(app: &App) {
+    let sink: ITfKeyEventSink = app.service.cast().unwrap();
+    let turn = |is_front: bool| unsafe { sink.OnSetFocus(is_front).unwrap() };
+    let before = app.text();
+    // 打っている途中
+    app.type_keys("koushou");
+    assert!(wait_for_candidates(3000));
+    turn(false);
+    assert!(candidate_window().is_none());
+    turn(true);
+    assert!(wait_for_candidates(3000));
+    // 候補を選んでいる途中
+    assert!(app.key(SPACE) && app.key(SPACE));
+    assert!(wait_for_candidates(1000));
+    let chosen = app.text();
+    turn(false);
+    assert!(candidate_window().is_none());
+    turn(true);
+    assert!(wait_for_candidates(1000));
+    assert_eq!(app.text(), chosen);
+    while app.key(ESCAPE) {}
+    // 入力が終わっていれば、出さない
+    turn(false);
+    turn(true);
+    assert!(!wait_for_candidates(200));
+    assert_eq!(app.text(), before);
+}
+
+/// 描画とタイマーの知らせを配らないアプリでも、候補が見える。
+fn shows_candidates_in_a_deaf_application(app: &App) {
+    IS_DEAF.set(true);
+    app.type_keys("koushou");
+    assert!(app.key(SPACE) && app.key(SPACE));
+    let window = candidate_window().expect("候補が見えない");
+    assert!(!unsafe { GetUpdateRect(window, None, false) }.as_bool());
+    while app.key(ESCAPE) {}
+    // タイマーが届かないと分かった後は、打っている途中でも出る
+    for key in ["k", "o", "u", "s"] {
+        app.type_keys(key);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(candidate_window().is_some());
+    while app.key(ESCAPE) {}
+    IS_DEAF.set(false);
+}
+
+/// 確定に使ったEnterを押し続けても、アプリに渡さない。押し直せば渡す。
+fn stops_the_rest_of_a_held_enter(app: &App) {
+    let before = app.text();
+    app.type_keys("a");
+    assert!(app.key(ENTER));
+    assert!(app.send(ENTER.into(), true) && app.send(ENTER.into(), true));
+    assert!(!app.key(ENTER) && !app.send(ENTER.into(), true));
+    // 消し続けると、確定した文字も消せる
+    app.type_keys("i");
+    assert!(app.key(BACKSPACE) && !app.send(BACKSPACE.into(), true));
+    let length = |text: &str| text.encode_utf16().count() as i32;
+    app.choose(length(&before), length(&app.text()));
+    clear(app);
+    assert_eq!(app.text(), before);
 }
 
 /// 候補を自分で描くアプリには中身だけを渡し、読み上げるだけのアプリにはウィンドウも出す。
